@@ -2,6 +2,8 @@
 
 const crypto = require('node:crypto');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const express = require('express');
 const { openDatabase } = require('./db');
 
@@ -753,6 +755,93 @@ async function createApp(overrides = {}) {
       await db.execute({ sql: 'DELETE FROM activation_keys WHERE id = ?', args: [keyRow.id] });
     })
   );
+
+
+  // --- APK feltolto: admin kod + darabolt feltoltes + GitHub release ---
+  let uploadCode = null;
+  let uploadCodeExpires = 0;
+  const uploadDir = path.join(os.tmpdir(), 'szaby-upload');
+  app.post('/admin/api/upload-code', requireAdmin, requireAdminHeader, (req, res) => {
+    uploadCode = Array.from({length: 8}, () => KEY_ALPHABET[crypto.randomInt(KEY_ALPHABET.length)]).join('');
+    uploadCodeExpires = Date.now() + 30 * 60 * 1000;
+    res.json({ ok: true, code: uploadCode, githubTokenSet: Boolean(process.env.GITHUB_TOKEN) });
+  });
+  function checkUploadCode(req, res) {
+    const code = String(req.headers['x-upload-code'] || '').toUpperCase();
+    if (!uploadCode || Date.now() > uploadCodeExpires || code !== uploadCode) {
+      errorResponse(res, 401, 'bad_code', 'Ervenytelen vagy lejart feltoltesi kod.');
+      return false;
+    }
+    return true;
+  }
+  app.post('/api/upload-chunk', express.raw({ limit: '10mb', type: '*/*' }), (req, res) => {
+    if (!checkUploadCode(req, res)) return;
+    const name = String(req.query.name || '').replace(/[^A-Za-z0-9._-]/g, '');
+    const index = Number(req.query.index);
+    if (!name.endsWith('.apk') || !Number.isInteger(index) || index < 0 || index > 200) {
+      return errorResponse(res, 400, 'bad_chunk', 'Hibas darab.');
+    }
+    fs.mkdirSync(uploadDir, { recursive: true });
+    fs.writeFileSync(path.join(uploadDir, name + '.part' + index), req.body);
+    res.json({ ok: true, index, bytes: req.body.length });
+  });
+  app.post('/api/upload-finish', async (req, res) => {
+    if (!checkUploadCode(req, res)) return;
+    try {
+      const { name, total, tag, title, notes } = req.body || {};
+      const safeName = String(name || '').replace(/[^A-Za-z0-9._-]/g, '');
+      const count = Number(total);
+      if (!safeName.endsWith('.apk') || !Number.isInteger(count) || count < 1 || !tag) {
+        return errorResponse(res, 400, 'bad_finish', 'Hibas adatok.');
+      }
+      if (!process.env.GITHUB_TOKEN) {
+        return errorResponse(res, 500, 'no_github_token', 'Nincs GITHUB_TOKEN beallitva a Renderen.');
+      }
+      const out = path.join(uploadDir, safeName);
+      const ws = fs.createWriteStream(out);
+      for (let i = 0; i < count; i++) {
+        const part = path.join(uploadDir, safeName + '.part' + i);
+        if (!fs.existsSync(part)) return errorResponse(res, 400, 'missing_part', 'Hianyzik a(z) ' + i + '. darab.');
+        ws.write(fs.readFileSync(part));
+        fs.unlinkSync(part);
+      }
+      await new Promise((resolve) => ws.end(resolve));
+      const repo = process.env.GITHUB_REPO || '0szaby0-lab/szaby-activation-server';
+      const gh = { Authorization: 'Bearer ' + process.env.GITHUB_TOKEN,
+        Accept: 'application/vnd.github+json', 'User-Agent': 'szaby-activation' };
+      let relRes = await fetch('https://api.github.com/repos/' + repo + '/releases/tags/' + tag, { headers: gh });
+      let release;
+      if (relRes.status === 404) {
+        relRes = await fetch('https://api.github.com/repos/' + repo + '/releases', {
+          method: 'POST', headers: { ...gh, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tag_name: tag, name: title || tag, body: notes || '' }),
+        });
+      }
+      release = await relRes.json();
+      if (!relRes.ok) return errorResponse(res, 502, 'github_error', 'GitHub hiba: ' + (release.message || relRes.status));
+      for (const asset of release.assets || []) {
+        if (asset.name === safeName) {
+          await fetch('https://api.github.com/repos/' + repo + '/releases/assets/' + asset.id,
+            { method: 'DELETE', headers: gh });
+        }
+      }
+      const size = fs.statSync(out).size;
+      const upRes = await fetch('https://uploads.github.com/repos/' + repo + '/releases/'
+        + release.id + '/assets?name=' + encodeURIComponent(safeName), {
+        method: 'POST',
+        headers: { ...gh, 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': size },
+        body: fs.createReadStream(out), duplex: 'half',
+      });
+      const up = await upRes.json();
+      fs.unlinkSync(out);
+      if (!upRes.ok) return errorResponse(res, 502, 'github_upload_error', 'GitHub feltoltesi hiba: ' + (up.message || upRes.status));
+      uploadCode = null;
+      res.json({ ok: true, url: release.html_url, asset: up.name, size });
+    } catch (err) {
+      console.error('[SZABY] Feltoltesi hiba:', err);
+      return errorResponse(res, 500, 'upload_error', 'Feltoltesi hiba: ' + err.message);
+    }
+  });
 
   app.use('/api', (req, res) => errorResponse(res, 404, 'not_found', 'Nincs ilyen végpont.'));
   app.use('/admin/api', (req, res) => errorResponse(res, 404, 'not_found', 'Nincs ilyen végpont.'));
