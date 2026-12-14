@@ -235,3 +235,5 @@ input:focus, select:focus { border-color: #525252; }
   .brand { font-size: 34px; }
   .key-box { font-size: 16px; }
 }
+
+[hidden] { display: none !important; }
