@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>SZABY — Aktiválás admin</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <!-- Bejelentkezés -->
+  <main id="login-view" class="login-wrap" hidden>
+    <div class="login-card">
+      <div class="brand">SZABY<span class="brand-outline">ADMIN</span></div>
+      <p class="muted">Aktiváló kulcsok kezelése</p>
+      <label for="login-password">Admin jelszó</label>
+      <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••">
+      <p id="login-error" class="error" hidden></p>
+      <button id="login-button" class="btn btn-primary btn-block">Bejelentkezés</button>
+    </div>
+  </main>
+
+  <!-- Panel -->
+  <div id="panel-view" hidden>
+    <header class="topbar">
+      <div class="brand brand-small">SZABY<span class="brand-outline">ADMIN</span></div>
+      <button id="logout-button" class="btn btn-ghost">Kijelentkezés</button>
+    </header>
+
+    <main class="container">
+      <section class="stats" id="stats"></section>
+
+      <section class="card">
+        <h2>Új aktiváló kulcs</h2>
+        <div class="form-grid">
+          <div>
+            <label for="create-label">Címke (kinek adod)</label>
+            <input id="create-label" type="text" maxlength="80" placeholder="Pl. Pisti">
+          </div>
+          <div>
+            <label for="create-days">Érvényesség</label>
+            <select id="create-days-preset">
+              <option value="30">30 nap</option>
+              <option value="90">90 nap</option>
+              <option value="365" selected>365 nap</option>
+              <option value="custom">Egyéni nap…</option>
+              <option value="unlimited">Korlátlan</option>
+            </select>
+            <input id="create-days-custom" type="number" min="1" max="3650" placeholder="Napok száma" hidden>
+          </div>
+          <div>
+            <label for="create-max-devices">Max. eszköz</label>
+            <input id="create-max-devices" type="number" min="1" max="100" value="1">
+          </div>
+          <div class="form-action">
+            <button id="create-button" class="btn btn-primary btn-block">Kulcs létrehozása</button>
+          </div>
+        </div>
+        <p id="create-error" class="error" hidden></p>
+      </section>
+
+      <section class="card">
+        <div class="list-head">
+          <h2>Kulcsok</h2>
+          <input id="search" type="search" placeholder="Keresés címke vagy kulcs vége alapján…">
+        </div>
+        <p id="list-error" class="error" hidden></p>
+        <div id="key-list" class="key-list"></div>
+        <p id="empty-state" class="muted center" hidden>Még nincs egyetlen kulcs sem. Hozz létre egyet fent.</p>
+      </section>
+    </main>
+  </div>
+
+  <!-- Létrehozott kulcs modal -->
+  <div id="key-modal" class="modal-backdrop" hidden>
+    <div class="modal">
+      <h2>Kulcs létrehozva</h2>
+      <p class="muted">Ez a kulcs <strong>csak most</strong> jelenik meg. Másold ki és küldd el annak, akinek szánod.</p>
+      <div class="key-box" id="created-key"></div>
+      <p class="muted small" id="created-key-meta"></p>
+      <div class="modal-actions">
+        <button id="copy-key-button" class="btn btn-primary">Kulcs másolása</button>
+        <button id="close-modal-button" class="btn btn-ghost">Bezárás</button>
+      </div>
+      <p id="copy-feedback" class="success" hidden>Másolva a vágólapra.</p>
+    </div>
+  </div>
+
+  <script src="/admin/admin.js"></script>
+</body>
+</html>

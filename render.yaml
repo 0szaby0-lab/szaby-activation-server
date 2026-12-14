@@ -1,0 +1,28 @@
+# Render Blueprint — SZABY aktiváló szerver
+# A sync: false értékeket a Render felületén kell kézzel megadni (titkok).
+services:
+  - type: web
+    name: szaby-activation
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      # Opcionálisak: ha üresen hagyod, a szerver egyszer generálja és
+      # az adatbázisban őrzi őket (újraindítás után is megmaradnak).
+      - key: SESSION_SECRET
+        sync: false
+      - key: KEY_PEPPER
+        sync: false
+      - key: SIGNING_PRIVATE_KEY_PEM_B64
+        sync: false

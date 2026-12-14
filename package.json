@@ -1,0 +1,20 @@
+{
+  "name": "szaby-activation-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SZABY aktiváló szerver és admin panel (Morphe YouTube reklámblokkolás aktiváló kulcsokkal)",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "scripts": {
+    "hash-password": "node scripts/hash-password.js",
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.14.0",
+    "express": "^4.21.2"
+  }
+}
