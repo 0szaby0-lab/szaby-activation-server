@@ -1,0 +1,29 @@
+name: APK feltoltes
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { required: true }
+      title: { required: true }
+      notes: { required: false, default: "" }
+      name: { required: true }
+      urls: { required: true }
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Darabok letoltese es osszerakasa
+        run: |
+          i=0
+          IFS=',' read -ra URLS <<< "${{ inputs.urls }}"
+          for u in "${URLS[@]}"; do curl -fL "$u" -o "part$i"; i=$((i+1)); done
+          rm -f "${{ inputs.name }}"
+          i=0
+          while [ -f "part$i" ]; do cat "part$i" >> "${{ inputs.name }}"; i=$((i+1)); done
+          ls -l "${{ inputs.name }}"
+      - name: Release letrehozasa es feltoltes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.tag }}" "${{ inputs.name }}" --repo "$GITHUB_REPOSITORY" --title "${{ inputs.title }}" --notes "${{ inputs.notes }}" || gh release upload "${{ inputs.tag }}" "${{ inputs.name }}" --repo "$GITHUB_REPOSITORY" --clobber
