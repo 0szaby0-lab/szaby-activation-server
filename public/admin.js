@@ -244,13 +244,3 @@ $('key-list').addEventListener('click', async (event) => {
   }
 })();
 
-document.getElementById('upload-code-button')?.addEventListener('click', async () => {
-  const res = await fetch('/admin/api/upload-code', { method: 'POST', headers: { 'X-Admin-Request': '1' } });
-  const data = await res.json();
-  const box = document.getElementById('upload-code');
-  box.hidden = false;
-  box.textContent = data.code || 'Hiba';
-  document.getElementById('upload-code-meta').textContent = data.githubTokenSet
-    ? 'GitHub kulcs beállítva. Küldd el ezt a kódot Muse-nak.'
-    : 'FIGYELEM: nincs GITHUB_TOKEN a Renderen!';
-});
