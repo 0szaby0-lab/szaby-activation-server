@@ -204,7 +204,7 @@ test('visszavonás után a validate elbukik', async () => {
   assert.equal(stats.data.stats.totalDevices, 1);
 });
 
-test('dev kulcs csak dev csatornán, normál kulcs dev csatornán nem', async () => {
+test('dev kulcs fő és dev csatornán is, normál kulcs dev csatornán nem', async () => {
   const devKey = await request('/admin/api/keys', {
     method: 'POST', cookie: adminCookie,
     body: { label: 'dev teszt', days: 30, maxDevices: 1, kind: 'dev' },
@@ -215,8 +215,10 @@ test('dev kulcs csak dev csatornán, normál kulcs dev csatornán nem', async ()
     method: 'POST',
     body: { key: devKey.data.key, installationId: 'installation-dev-3333' },
   });
-  assert.equal(mainTry.status, 403);
-  assert.equal(mainTry.data.error, 'wrong_channel');
+  assert.equal(mainTry.status, 200);
+  const mainPayload = JSON.parse(Buffer.from(mainTry.data.token.split('.')[0], 'base64url').toString());
+  assert.equal(mainPayload.kind, 'dev');
+  assert.ok(mainPayload.features.includes('dev'));
   const devTry = await request('/api/activate', {
     method: 'POST',
     body: { key: devKey.data.key, installationId: 'installation-dev-3333', channel: 'dev' },

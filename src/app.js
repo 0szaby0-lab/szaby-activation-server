@@ -297,18 +297,17 @@ async function createApp(overrides = {}) {
     return null;
   }
 
-  // Dev keys only activate the dev build (channel 'dev'), normal keys only the
-  // main build. Old main apps send no channel, which counts as 'main'.
+  // Dev keys activate both builds: in the main build they work as a normal
+  // activation plus dev access; in the dev build they unlock it. Normal keys
+  // only activate the main build. Old main apps send no channel = 'main'.
   function channelError(keyRow, channel) {
     const isDevKey = keyRow.kind === 'dev';
     const isDevChannel = channel === 'dev';
-    if (isDevKey === isDevChannel) return null;
+    if (isDevKey || !isDevChannel) return null;
     return {
       status: 403,
       error: 'wrong_channel',
-      message: isDevKey
-        ? 'Ez dev kulcs, csak a dev verzióban használható.'
-        : 'Ez normál kulcs, a dev verzióhoz dev kulcs kell.',
+      message: 'Ez normál kulcs, a dev verzióhoz dev kulcs kell.',
     };
   }
 
