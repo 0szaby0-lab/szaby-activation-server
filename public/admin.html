@@ -49,6 +49,13 @@
             <input id="create-days-custom" type="number" min="1" max="3650" placeholder="Napok száma" hidden>
           </div>
           <div>
+            <label for="create-kind">Kulcs típusa</label>
+            <select id="create-kind">
+              <option value="normal" selected>Normál (fő verzió)</option>
+              <option value="dev">DEV (csak dev verzió)</option>
+            </select>
+          </div>
+          <div>
             <label for="create-max-devices">Max. eszköz</label>
             <input id="create-max-devices" type="number" min="1" max="100" value="1">
           </div>

@@ -87,7 +87,7 @@ function renderKeys() {
           <span class="key-title">${escapeHtml(key.label || '(nincs címke)')}</span>
           <span class="key-hint">SZABY-••••-••••-••••-${escapeHtml(key.keyHint)}</span>
         </div>
-        <span class="badge badge-${key.status}">${STATUS_LABELS[key.status]}</span>
+        <span class="badge badge-${key.status}">${STATUS_LABELS[key.status]}</span>${key.kind === 'dev' ? ' <span class="badge badge-dev">DEV</span>' : ''}
       </div>
       <div class="key-meta">
         <div><div class="meta-label">Lejárat</div>${key.expiresAt ? formatDate(key.expiresAt) : 'Korlátlan'}</div>
@@ -159,11 +159,12 @@ $('create-button').addEventListener('click', async () => {
         label: $('create-label').value.trim(),
         days,
         maxDevices: Number($('create-max-devices').value) || 1,
+        kind: $('create-kind').value,
       }),
     });
     $('created-key').textContent = data.key;
     $('created-key-meta').textContent =
-      `${data.label ? data.label + ' · ' : ''}max. ${data.maxDevices} eszköz · ` +
+      `${data.label ? data.label + ' · ' : ''}${data.kind === 'dev' ? 'DEV kulcs · ' : ''}max. ${data.maxDevices} eszköz · ` +
       (data.expiresAt ? `lejár: ${formatDate(data.expiresAt)}` : 'korlátlan érvényesség');
     $('copy-feedback').hidden = true;
     $('key-modal').hidden = false;

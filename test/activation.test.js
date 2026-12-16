@@ -203,3 +203,36 @@ test('visszavonás után a validate elbukik', async () => {
   assert.equal(stats.data.stats.revokedKeys, 1);
   assert.equal(stats.data.stats.totalDevices, 1);
 });
+
+test('dev kulcs csak dev csatornán, normál kulcs dev csatornán nem', async () => {
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'dev teszt', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  assert.equal(devKey.status, 201);
+  assert.equal(devKey.data.kind, 'dev');
+  const mainTry = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-3333' },
+  });
+  assert.equal(mainTry.status, 403);
+  assert.equal(mainTry.data.error, 'wrong_channel');
+  const devTry = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-3333', channel: 'dev' },
+  });
+  assert.equal(devTry.status, 200);
+  const payload = JSON.parse(Buffer.from(devTry.data.token.split('.')[0], 'base64url').toString());
+  assert.equal(payload.kind, 'dev');
+  assert.ok(payload.features.includes('dev'));
+  const normalKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'normal teszt', days: 30, maxDevices: 1 },
+  });
+  const normalInDev = await request('/api/activate', {
+    method: 'POST',
+    body: { key: normalKey.data.key, installationId: 'installation-dev-4444', channel: 'dev' },
+  });
+  assert.equal(normalInDev.status, 403);
+  assert.equal(normalInDev.data.error, 'wrong_channel');
+});

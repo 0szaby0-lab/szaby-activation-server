@@ -194,7 +194,8 @@ async function createApp(overrides = {}) {
       aud: TOKEN_AUDIENCE,
       sub: keyRow.id,
       installationId,
-      features: ['ads'],
+      kind: keyRow.kind === 'dev' ? 'dev' : 'normal',
+      features: keyRow.kind === 'dev' ? ['ads', 'dev'] : ['ads'],
       iat: now,
       exp,
       graceUntil,
@@ -245,6 +246,7 @@ async function createApp(overrides = {}) {
       graceUntil: toIso(graceUntil),
       key: {
         label: keyRow.label,
+        kind: keyRow.kind === 'dev' ? 'dev' : 'normal',
         expiresAt: toIso(keyRow.expires_at == null ? null : Number(keyRow.expires_at)),
         maxDevices: Number(keyRow.max_devices),
       },
@@ -293,6 +295,21 @@ async function createApp(overrides = {}) {
       return { status: 403, error: 'key_expired', message: 'Ez az aktiváló kulcs lejárt.' };
     }
     return null;
+  }
+
+  // Dev keys only activate the dev build (channel 'dev'), normal keys only the
+  // main build. Old main apps send no channel, which counts as 'main'.
+  function channelError(keyRow, channel) {
+    const isDevKey = keyRow.kind === 'dev';
+    const isDevChannel = channel === 'dev';
+    if (isDevKey === isDevChannel) return null;
+    return {
+      status: 403,
+      error: 'wrong_channel',
+      message: isDevKey
+        ? 'Ez dev kulcs, csak a dev verzióban használható.'
+        : 'Ez normál kulcs, a dev verzióhoz dev kulcs kell.',
+    };
   }
 
   function validInstallationId(value) {
@@ -347,7 +364,7 @@ async function createApp(overrides = {}) {
       if (!activateLimiter(req.ip)) {
         return errorResponse(res, 429, 'rate_limited', 'Túl sok próbálkozás. Várj egy kicsit, majd próbáld újra.');
       }
-      const { key, installationId, appVersion, deviceModel } = req.body || {};
+      const { key, installationId, appVersion, deviceModel, channel } = req.body || {};
       if (!validInstallationId(installationId)) {
         return errorResponse(res, 400, 'invalid_key', 'Érvénytelen aktiválási kérés.');
       }
@@ -360,6 +377,11 @@ async function createApp(overrides = {}) {
       if (usability) {
         await audit('activation_failed', keyRow.id, usability.error, req.ip);
         return errorResponse(res, usability.status, usability.error, usability.message);
+      }
+      const wrongChannel = channelError(keyRow, channel);
+      if (wrongChannel) {
+        await audit('activation_failed', keyRow.id, wrongChannel.error, req.ip);
+        return errorResponse(res, wrongChannel.status, wrongChannel.error, wrongChannel.message);
       }
 
       const now = nowSeconds();
@@ -419,7 +441,7 @@ async function createApp(overrides = {}) {
 
   app.post('/api/validate', async (req, res) => {
     try {
-      const { token, installationId, appVersion, deviceModel } = req.body || {};
+      const { token, installationId, appVersion, deviceModel, channel } = req.body || {};
       const payload = verifyToken(token);
       if (!payload || !validInstallationId(installationId) || payload.installationId !== installationId) {
         return errorResponse(res, 401, 'invalid_token', 'Érvénytelen aktiválás. Add meg újra az aktiváló kulcsot.');
@@ -433,6 +455,8 @@ async function createApp(overrides = {}) {
       }
       const usability = keyUsabilityError(keyRow);
       if (usability) return errorResponse(res, usability.status, usability.error, usability.message);
+      const wrongChannel = channelError(keyRow, channel);
+      if (wrongChannel) return errorResponse(res, wrongChannel.status, wrongChannel.error, wrongChannel.message);
 
       const device = await db.execute({
         sql: 'SELECT id FROM devices WHERE key_id = ? AND installation_id = ?',
@@ -633,6 +657,7 @@ async function createApp(overrides = {}) {
       keys: keys.rows.map((row) => ({
         id: row.id,
         label: row.label,
+        kind: row.kind === 'dev' ? 'dev' : 'normal',
         keyHint: row.key_hint,
         status: keyStatus(row),
         maxDevices: Number(row.max_devices),
@@ -647,7 +672,8 @@ async function createApp(overrides = {}) {
   });
 
   app.post('/admin/api/keys', requireAdmin, requireAdminHeader, async (req, res) => {
-    const { label, days, maxDevices } = req.body || {};
+    const { label, days, maxDevices, kind } = req.body || {};
+    const cleanKind = kind === 'dev' ? 'dev' : 'normal';
     const cleanLabel = cleanOptionalString(label, 80) || '';
     let parsedDays = null;
     if (days !== null && days !== undefined && days !== '') {
@@ -673,13 +699,14 @@ async function createApp(overrides = {}) {
       try {
         await db.execute({
           sql: `INSERT INTO activation_keys
-                  (id, key_hash, key_hint, label, max_devices, expires_at, revoked_at, created_at, last_used_at)
-                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
+                  (id, key_hash, key_hint, label, kind, max_devices, expires_at, revoked_at, created_at, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
           args: [
             id,
             hashKey(normalized, keyPepper),
             normalized.slice(-4),
             cleanLabel,
+            cleanKind,
             parsedMaxDevices,
             parsedDays ? now + parsedDays * 86400 : null,
             now,
@@ -691,6 +718,7 @@ async function createApp(overrides = {}) {
           key: plaintextKey, // Csak most, egyszer jelenik meg!
           id,
           label: cleanLabel,
+          kind: cleanKind,
           maxDevices: parsedMaxDevices,
           expiresAt: toIso(parsedDays ? now + parsedDays * 86400 : null),
         });

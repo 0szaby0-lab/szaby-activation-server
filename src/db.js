@@ -48,6 +48,7 @@ async function migrate(db) {
          key_hash TEXT NOT NULL UNIQUE,
          key_hint TEXT NOT NULL,
          label TEXT NOT NULL DEFAULT '',
+         kind TEXT NOT NULL DEFAULT 'normal',
          max_devices INTEGER NOT NULL DEFAULT 1,
          expires_at INTEGER,
          revoked_at INTEGER,
@@ -77,6 +78,11 @@ async function migrate(db) {
     ],
     'write'
   );
+  // Dev keys: existing databases get the kind column ('normal' | 'dev').
+  const cols = await db.execute('PRAGMA table_info(activation_keys)');
+  if (!cols.rows.some((row) => row.name === 'kind')) {
+    await db.execute("ALTER TABLE activation_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal'");
+  }
 }
 
 module.exports = { openDatabase, resolveDbConfig };
