@@ -73,12 +73,35 @@ async function migrate(db) {
          ip TEXT,
          created_at INTEGER NOT NULL
        )`,
+      `CREATE TABLE IF NOT EXISTS error_reports (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         key_id TEXT,
+         app_version TEXT,
+         type TEXT NOT NULL,
+         message TEXT,
+         stack TEXT,
+         created_at INTEGER NOT NULL
+       )`,
       `CREATE INDEX IF NOT EXISTS idx_devices_key ON devices(key_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_error_reports_created ON error_reports(created_at)`,
       `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at)`,
     ],
     'write'
   );
   // Dev keys: existing databases get the kind column ('normal' | 'dev').
+  const devCols = await db.execute('PRAGMA table_info(devices)');
+  if (!devCols.rows.some((row) => row.name === 'hwid')) {
+    await db.execute('ALTER TABLE devices ADD COLUMN hwid TEXT');
+  }
+  if (!devCols.rows.some((row) => row.name === 'last_ip')) {
+    await db.execute('ALTER TABLE devices ADD COLUMN last_ip TEXT');
+  }
+  if (!devCols.rows.some((row) => row.name === 'geo_city')) {
+    await db.execute('ALTER TABLE devices ADD COLUMN geo_city TEXT');
+  }
+  if (!devCols.rows.some((row) => row.name === 'geo_country')) {
+    await db.execute('ALTER TABLE devices ADD COLUMN geo_country TEXT');
+  }
   const cols = await db.execute('PRAGMA table_info(activation_keys)');
   if (!cols.rows.some((row) => row.name === 'kind')) {
     await db.execute("ALTER TABLE activation_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal'");

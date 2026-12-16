@@ -311,6 +311,38 @@ async function createApp(overrides = {}) {
     };
   }
 
+  // Free geo-IP (ipwho.is), cached per IP in memory + stored on the device
+  // row. Private/local IPs are skipped. Never blocks activation for long.
+  const geoCache = new Map();
+  async function lookupGeo(ip) {
+    if (!ip || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)) {
+      return { city: null, country: null };
+    }
+    if (geoCache.has(ip)) return geoCache.get(ip);
+    let result = { city: null, country: null };
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const resp = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}`, { signal: controller.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.success !== false) {
+          result = {
+            city: cleanOptionalString(data.city, 80),
+            country: cleanOptionalString(data.country, 80),
+          };
+        }
+      }
+    } catch { /* geo is best-effort */ }
+    geoCache.set(ip, result);
+    return result;
+  }
+
+  function cleanHwid(value) {
+    return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : null;
+  }
+
   function validInstallationId(value) {
     return typeof value === 'string' && /^[A-Za-z0-9._-]{8,128}$/.test(value);
   }
@@ -343,8 +375,9 @@ async function createApp(overrides = {}) {
   });
   app.use(express.json({ limit: '16kb' }));
 
-  const activateLimiter = createRateLimiter({ limit: 10, windowMs: 60 * 1000 });
+  const activateLimiter = createRateLimiter({ limit: overrides.activateLimit || 10, windowMs: 60 * 1000 });
   const loginLimiter = createRateLimiter({ limit: 5, windowMs: 5 * 60 * 1000 });
+  const errorReportLimiter = createRateLimiter({ limit: 20, windowMs: 60 * 60 * 1000 });
 
   // --- Nyilvános API ---------------------------------------------------------
 
@@ -363,7 +396,8 @@ async function createApp(overrides = {}) {
       if (!activateLimiter(req.ip)) {
         return errorResponse(res, 429, 'rate_limited', 'Túl sok próbálkozás. Várj egy kicsit, majd próbáld újra.');
       }
-      const { key, installationId, appVersion, deviceModel, channel } = req.body || {};
+      const { key, installationId, appVersion, deviceModel, channel, hwid } = req.body || {};
+      const cleanHwidValue = cleanHwid(hwid);
       if (!validInstallationId(installationId)) {
         return errorResponse(res, 400, 'invalid_key', 'Érvénytelen aktiválási kérés.');
       }
@@ -384,10 +418,32 @@ async function createApp(overrides = {}) {
       }
 
       const now = nowSeconds();
-      const existing = await db.execute({
-        sql: 'SELECT id FROM devices WHERE key_id = ? AND installation_id = ?',
+      const geo = await lookupGeo(req.ip);
+      let existing = await db.execute({
+        sql: 'SELECT id, hwid FROM devices WHERE key_id = ? AND installation_id = ?',
         args: [keyRow.id, installationId],
       });
+      // Same physical device (HWID) after reinstall: rebind instead of
+      // counting a second device. 1 device = 1 key slot.
+      if (existing.rows.length === 0 && cleanHwidValue) {
+        const byHwid = await db.execute({
+          sql: 'SELECT id, hwid FROM devices WHERE key_id = ? AND hwid = ?',
+          args: [keyRow.id, cleanHwidValue],
+        });
+        if (byHwid.rows.length > 0) {
+          await db.execute({
+            sql: 'UPDATE devices SET installation_id = ? WHERE id = ?',
+            args: [installationId, byHwid.rows[0].id],
+          });
+          existing = byHwid;
+        }
+      }
+      if (existing.rows.length > 0 && existing.rows[0].hwid && cleanHwidValue
+          && existing.rows[0].hwid !== cleanHwidValue) {
+        await audit('activation_failed', keyRow.id, 'hwid_mismatch', req.ip);
+        return errorResponse(res, 403, 'device_mismatch',
+          'Ez a kulcs másik eszközhöz van kötve.');
+      }
       if (existing.rows.length === 0) {
         const count = await db.execute({
           sql: 'SELECT COUNT(*) AS c FROM devices WHERE key_id = ?',
@@ -403,8 +459,8 @@ async function createApp(overrides = {}) {
           );
         }
         await db.execute({
-          sql: `INSERT INTO devices (id, key_id, installation_id, app_version, device_model, first_seen, last_seen)
-                VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO devices (id, key_id, installation_id, app_version, device_model, first_seen, last_seen, hwid, last_ip, geo_city, geo_country)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             crypto.randomUUID(),
             keyRow.id,
@@ -413,15 +469,23 @@ async function createApp(overrides = {}) {
             cleanOptionalString(deviceModel, 128),
             now,
             now,
+            cleanHwidValue,
+            req.ip || null,
+            geo.city,
+            geo.country,
           ],
         });
       } else {
         await db.execute({
-          sql: 'UPDATE devices SET last_seen = ?, app_version = ?, device_model = ? WHERE id = ?',
+          sql: 'UPDATE devices SET last_seen = ?, app_version = ?, device_model = ?, hwid = COALESCE(hwid, ?), last_ip = ?, geo_city = COALESCE(?, geo_city), geo_country = COALESCE(?, geo_country) WHERE id = ?',
           args: [
             now,
             cleanOptionalString(appVersion, 64),
             cleanOptionalString(deviceModel, 128),
+            cleanHwidValue,
+            req.ip || null,
+            geo.city,
+            geo.country,
             existing.rows[0].id,
           ],
         });
@@ -440,7 +504,8 @@ async function createApp(overrides = {}) {
 
   app.post('/api/validate', async (req, res) => {
     try {
-      const { token, installationId, appVersion, deviceModel, channel } = req.body || {};
+      const { token, installationId, appVersion, deviceModel, channel, hwid } = req.body || {};
+      const cleanHwidValue = cleanHwid(hwid);
       const payload = verifyToken(token);
       if (!payload || !validInstallationId(installationId) || payload.installationId !== installationId) {
         return errorResponse(res, 401, 'invalid_token', 'Érvénytelen aktiválás. Add meg újra az aktiváló kulcsot.');
@@ -458,19 +523,27 @@ async function createApp(overrides = {}) {
       if (wrongChannel) return errorResponse(res, wrongChannel.status, wrongChannel.error, wrongChannel.message);
 
       const device = await db.execute({
-        sql: 'SELECT id FROM devices WHERE key_id = ? AND installation_id = ?',
+        sql: 'SELECT id, hwid FROM devices WHERE key_id = ? AND installation_id = ?',
         args: [keyRow.id, installationId],
       });
       if (device.rows.length === 0) {
         return errorResponse(res, 403, 'device_not_found', 'Ez az eszköz már nincs aktiválva ezzel a kulccsal.');
       }
+      if (device.rows[0].hwid && cleanHwidValue && device.rows[0].hwid !== cleanHwidValue) {
+        return errorResponse(res, 403, 'device_mismatch', 'Ez a kulcs másik eszközhöz van kötve.');
+      }
       const now = nowSeconds();
+      const geo = await lookupGeo(req.ip);
       await db.execute({
-        sql: 'UPDATE devices SET last_seen = ?, app_version = COALESCE(?, app_version), device_model = COALESCE(?, device_model) WHERE id = ?',
+        sql: 'UPDATE devices SET last_seen = ?, app_version = COALESCE(?, app_version), device_model = COALESCE(?, device_model), hwid = COALESCE(hwid, ?), last_ip = ?, geo_city = COALESCE(?, geo_city), geo_country = COALESCE(?, geo_country) WHERE id = ?',
         args: [
           now,
           cleanOptionalString(appVersion, 64),
           cleanOptionalString(deviceModel, 128),
+          cleanHwidValue,
+          req.ip || null,
+          geo.city,
+          geo.country,
           device.rows[0].id,
         ],
       });
@@ -559,6 +632,70 @@ async function createApp(overrides = {}) {
   }
 
   const publicDir = path.join(__dirname, '..', 'public');
+
+  // Dev-only error reports (crash/ad/update). Requires a valid dev token,
+  // small payload, no personal data. Keeps only the newest 200 rows.
+  app.post('/api/error-report', async (req, res) => {
+    try {
+      if (!errorReportLimiter(req.ip)) {
+        return errorResponse(res, 429, 'rate_limited', 'Túl sok hibajelentés.');
+      }
+      const { token, appVersion, type, message, stack } = req.body || {};
+      const payload = verifyToken(token);
+      if (!payload || payload.kind !== 'dev') {
+        return errorResponse(res, 403, 'dev_only', 'Csak dev kulccsal küldhető hibajelentés.');
+      }
+      const cleanType = cleanOptionalString(type, 40) || 'error';
+      await db.execute({
+        sql: 'INSERT INTO error_reports (key_id, app_version, type, message, stack, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        args: [payload.sub, cleanOptionalString(appVersion, 40), cleanType,
+          cleanOptionalString(message, 500), cleanOptionalString(stack, 3000), nowSeconds()],
+      });
+      await db.execute('DELETE FROM error_reports WHERE id NOT IN (SELECT id FROM error_reports ORDER BY id DESC LIMIT 200)');
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('[SZABY] /api/error-report hiba:', err);
+      return errorResponse(res, 500, 'server_error', 'Szerverhiba.');
+    }
+  });
+
+
+  // Dev-only user list for the app (dev mode): keys, devices/HWID, IP,
+  // last activity. Requires a valid dev token.
+  app.post('/api/dev/users', async (req, res) => {
+    try {
+      const payload = verifyToken((req.body || {}).token);
+      if (!payload || payload.kind !== 'dev') {
+        return errorResponse(res, 403, 'dev_only', 'Csak dev kulccsal érhető el.');
+      }
+      const keys = await db.execute(
+        'SELECT id, label, kind, key_hint, max_devices, expires_at, revoked_at, last_used_at FROM activation_keys ORDER BY created_at DESC');
+      const devices = await db.execute(
+        'SELECT key_id, app_version, device_model, hwid, last_ip, geo_city, geo_country, last_seen FROM devices ORDER BY last_seen DESC');
+      const byKey = new Map();
+      for (const d of devices.rows) {
+        const list = byKey.get(d.key_id) || [];
+        list.push({
+          deviceModel: d.device_model, appVersion: d.app_version,
+          hwid: d.hwid ? String(d.hwid).slice(0, 12) : null,
+          lastIp: d.last_ip || null, geoCity: d.geo_city || null, geoCountry: d.geo_country || null, lastSeen: toIso(Number(d.last_seen)),
+        });
+        byKey.set(d.key_id, list);
+      }
+      return res.json({ ok: true, users: keys.rows.map((r) => ({
+        label: r.label, kind: r.kind === 'dev' ? 'dev' : 'normal',
+        keyHint: r.key_hint, maxDevices: Number(r.max_devices),
+        status: keyStatus(r),
+        expiresAt: toIso(r.expires_at == null ? null : Number(r.expires_at)),
+        lastUsedAt: toIso(r.last_used_at == null ? null : Number(r.last_used_at)),
+        devices: byKey.get(r.id) || [],
+      })) });
+    } catch (err) {
+      console.error('[SZABY] /api/dev/users hiba:', err);
+      return errorResponse(res, 500, 'server_error', 'Szerverhiba.');
+    }
+  });
+
   app.get('/admin', (req, res) => res.sendFile(path.join(publicDir, 'admin.html')));
   app.use('/admin', express.static(publicDir, { index: false, maxAge: '1h' }));
 
@@ -636,6 +773,16 @@ async function createApp(overrides = {}) {
     return 'active';
   }
 
+
+  app.get('/admin/api/error-reports', requireAdmin, async (req, res) => {
+    const result = await db.execute(
+      'SELECT id, app_version, type, message, stack, created_at FROM error_reports ORDER BY id DESC LIMIT 100');
+    return res.json({ ok: true, reports: result.rows.map((r) => ({
+      id: Number(r.id), appVersion: r.app_version, type: r.type,
+      message: r.message, stack: r.stack, createdAt: toIso(Number(r.created_at)),
+    })) });
+  });
+
   app.get('/admin/api/keys', requireAdmin, async (req, res) => {
     const keys = await db.execute('SELECT * FROM activation_keys ORDER BY created_at DESC');
     const devices = await db.execute('SELECT * FROM devices ORDER BY last_seen DESC');
@@ -648,6 +795,10 @@ async function createApp(overrides = {}) {
         deviceModel: device.device_model,
         firstSeen: toIso(Number(device.first_seen)),
         lastSeen: toIso(Number(device.last_seen)),
+        lastIp: device.last_ip || null,
+        geoCity: device.geo_city || null,
+        geoCountry: device.geo_country || null,
+        hwid: device.hwid ? String(device.hwid).slice(0, 12) : null,
       });
       devicesByKey.set(device.key_id, list);
     }

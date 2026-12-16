@@ -37,6 +37,7 @@ test.before(async () => {
     databaseUrl: `file:${path.join(tmpDir, 'test.db')}`,
     adminPassword: 'teszt-jelszo',
     nodeEnv: 'test',
+    activateLimit: 100,
   });
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', resolve);
@@ -237,4 +238,88 @@ test('dev kulcs fő és dev csatornán is, normál kulcs dev csatornán nem', as
   });
   assert.equal(normalInDev.status, 403);
   assert.equal(normalInDev.data.error, 'wrong_channel');
+});
+
+test('hibajelentés csak dev tokennel, adminban látszik', async () => {
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'dev hiba', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-5555' },
+  });
+  assert.equal(act.status, 200);
+  const ok = await request('/api/error-report', {
+    method: 'POST',
+    body: { token: act.data.token, appVersion: '1.3', type: 'crash', message: 'teszt hiba', stack: 'sor1' },
+  });
+  assert.equal(ok.status, 200);
+  const bad = await request('/api/error-report', {
+    method: 'POST',
+    body: { token: 'rossz.token', type: 'crash', message: 'x' },
+  });
+  assert.equal(bad.status, 403);
+  const list = await request('/admin/api/error-reports', { cookie: adminCookie });
+  assert.equal(list.status, 200);
+  assert.ok(list.data.reports.some((r) => r.message === 'teszt hiba' && r.type === 'crash'));
+});
+
+test('HWID kötés: másik eszköz elutasítva, újratelepítés ugyanazon HWID-vel ok', async () => {
+  const k = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'hwid teszt', days: 30, maxDevices: 1 },
+  });
+  const hwidA = 'a'.repeat(64);
+  const hwidB = 'b'.repeat(64);
+  const first = await request('/api/activate', {
+    method: 'POST',
+    body: { key: k.data.key, installationId: 'installation-hwid-1111', hwid: hwidA },
+  });
+  assert.equal(first.status, 200);
+  const other = await request('/api/activate', {
+    method: 'POST',
+    body: { key: k.data.key, installationId: 'installation-hwid-2222', hwid: hwidB },
+  });
+  assert.equal(other.status, 409); // device_limit: 1 eszköz = 1 kulcs
+  const mismatch = await request('/api/validate', {
+    method: 'POST',
+    body: { token: first.data.token, installationId: 'installation-hwid-1111', hwid: hwidB },
+  });
+  assert.equal(mismatch.status, 403);
+  assert.equal(mismatch.data.error, 'device_mismatch');
+  const reinstall = await request('/api/activate', {
+    method: 'POST',
+    body: { key: k.data.key, installationId: 'installation-hwid-3333', hwid: hwidA },
+  });
+  assert.equal(reinstall.status, 200);
+  const keys = await request('/admin/api/keys', { cookie: adminCookie });
+  const row = keys.data.keys.find((x) => x.label === 'hwid teszt');
+  assert.equal(row.deviceCount, 1);
+  assert.ok(row.devices[0].lastIp);
+  assert.ok(row.devices[0].lastSeen);
+  assert.equal(row.devices[0].hwid, 'aaaaaaaaaaaa');
+});
+
+test('felhasználólista csak dev tokennel', async () => {
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'dev lista', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-6666', hwid: 'c'.repeat(64) },
+  });
+  const list = await request('/api/dev/users', {
+    method: 'POST', body: { token: act.data.token },
+  });
+  assert.equal(list.status, 200);
+  const me = list.data.users.find((u) => u.label === 'dev lista');
+  assert.ok(me);
+  assert.equal(me.devices[0].hwid, 'cccccccccccc');
+  assert.ok(me.devices[0].lastIp);
+  const bad = await request('/api/dev/users', {
+    method: 'POST', body: { token: 'rossz.token' },
+  });
+  assert.equal(bad.status, 403);
 });

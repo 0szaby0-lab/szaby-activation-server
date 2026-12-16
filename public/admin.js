@@ -44,13 +44,15 @@ async function showPanel() {
 }
 
 async function refresh() {
-  const [statsData, keysData] = await Promise.all([
+  const [statsData, keysData, errorsData] = await Promise.all([
     api('/admin/api/stats'),
     api('/admin/api/keys'),
+    api('/admin/api/error-reports').catch(() => ({ reports: [] })),
   ]);
   renderStats(statsData.stats);
   allKeys = keysData.keys;
   renderKeys();
+  renderErrors(errorsData.reports || []);
 }
 
 function renderStats(stats) {
@@ -63,6 +65,20 @@ function renderStats(stats) {
   $('stats').innerHTML = cards
     .map(([value, label]) => `<div class="stat-card"><div class="stat-value">${value}</div><div class="stat-label">${label}</div></div>`)
     .join('');
+}
+
+function escapeHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderErrors(reports) {
+  $('error-empty').hidden = reports.length > 0;
+  $('error-list').innerHTML = reports.map((r) => `
+    <div class="key-card">
+      <div><strong>${escapeHtml(r.type)}</strong> · v${escapeHtml(r.appVersion || '?')} · ${escapeHtml(r.createdAt || '')}</div>
+      <div>${escapeHtml(r.message || '')}</div>
+      ${r.stack ? `<details><summary>Részletek</summary><pre style="white-space:pre-wrap;word-break:break-word">${escapeHtml(r.stack)}</pre></details>` : ''}
+    </div>`).join('');
 }
 
 const STATUS_LABELS = { active: 'Aktív', revoked: 'Visszavont', expired: 'Lejárt' };
@@ -96,7 +112,7 @@ function renderKeys() {
         <div><div class="meta-label">Utoljára használva</div>${formatDate(key.lastUsedAt)}</div>
       </div>
       ${key.devices.length ? `<div class="devices">${key.devices.map((d) => `
-        <div>📱 ${escapeHtml(d.deviceModel || 'Ismeretlen eszköz')}${d.appVersion ? ` · app ${escapeHtml(d.appVersion)}` : ''} · utoljára: ${formatDate(d.lastSeen)}</div>
+        <div>📱 ${escapeHtml(d.deviceModel || 'Ismeretlen eszköz')}${d.appVersion ? ` · app ${escapeHtml(d.appVersion)}` : ''} · utoljára aktív: ${formatDate(d.lastSeen)}${d.lastIp ? ` · IP: ${escapeHtml(d.lastIp)}` : ''}${d.geoCity || d.geoCountry ? ` · ${escapeHtml([d.geoCity, d.geoCountry].filter(Boolean).join(', '))}` : ''}${d.hwid ? ` · HWID: ${escapeHtml(d.hwid)}…` : ''}</div>
       `).join('')}</div>` : ''}
       <div class="key-actions">
         ${key.status === 'revoked'
