@@ -18,8 +18,8 @@ let activationToken;
 const DEVICE_1 = 'installation-aaaa-1111';
 const DEVICE_2 = 'installation-bbbb-2222';
 
-async function request(pathname, { method = 'GET', body, cookie, adminHeader = true } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+async function request(pathname, { method = 'GET', body, cookie, adminHeader = true, extraHeaders } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
   if (adminHeader) headers['X-Admin-Request'] = '1';
   if (cookie) headers.Cookie = cookie;
   const response = await fetch(baseUrl + pathname, {
@@ -296,7 +296,7 @@ test('HWID kötés: másik eszköz elutasítva, újratelepítés ugyanazon HWID-
   const keys = await request('/admin/api/keys', { cookie: adminCookie });
   const row = keys.data.keys.find((x) => x.label === 'hwid teszt');
   assert.equal(row.deviceCount, 1);
-  assert.ok(row.devices[0].lastIp);
+  assert.equal(row.devices[0].lastIp, null); // helyi/belső IP nem látszik
   assert.ok(row.devices[0].lastSeen);
   assert.equal(row.devices[0].hwid, 'aaaaaaaaaaaa');
 });
@@ -317,7 +317,7 @@ test('felhasználólista csak dev tokennel', async () => {
   const me = list.data.users.find((u) => u.label === 'dev lista');
   assert.ok(me);
   assert.equal(me.devices[0].hwid, 'cccccccccccc');
-  assert.ok(me.devices[0].lastIp);
+  assert.equal(me.devices[0].lastIp, null); // helyi/belső IP nem látszik
   const bad = await request('/api/dev/users', {
     method: 'POST', body: { token: 'rossz.token' },
   });
@@ -386,4 +386,22 @@ test('dev kulcskezelés: létrehozás, hosszabbítás, visszavonás, eszköz tö
   assert.equal(del.status, 200);
   const list2 = await request('/api/dev/users', { method: 'POST', body: { token } });
   assert.ok(!list2.data.users.some((u) => u.id === id));
+});
+
+test('valódi kliens IP X-Forwarded-Forból, belső proxy cím nélkül', async () => {
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'ip teszt', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-ip-9999' },
+    extraHeaders: { 'X-Forwarded-For': '203.0.113.7, 10.30.255.37' },
+  });
+  assert.equal(act.status, 200);
+  const list = await request('/api/dev/users', {
+    method: 'POST', body: { token: act.data.token },
+  });
+  const me = list.data.users.find((u) => u.label === 'ip teszt');
+  assert.equal(me.devices[0].lastIp, '203.0.113.7');
 });

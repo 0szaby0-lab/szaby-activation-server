@@ -311,11 +311,46 @@ async function createApp(overrides = {}) {
     };
   }
 
+
+  // Real client IP behind Render's proxy. req.ip with 'trust proxy: 1'
+  // returns Render's internal hop (10.x), so parse X-Forwarded-For and
+  // take the rightmost public address (the one Render appended; anything
+  // a client spoofs sits further left). Falls back to req.ip.
+  function isPrivateIp(ip) {
+    return !ip || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|fe80:|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/i.test(ip);
+  }
+  function normalizeIp(ip) {
+    if (typeof ip !== 'string') return null;
+    let v = ip.trim().replace(/^::ffff:/i, '');
+    if (v.startsWith('[') && v.includes(']')) v = v.slice(1, v.indexOf(']'));
+    return v || null;
+  }
+  function clientIp(req) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff) {
+      const parts = xff.split(',').map(normalizeIp).filter(Boolean);
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (!isPrivateIp(parts[i])) return parts[i];
+      }
+      if (parts.length) return parts[0];
+    }
+    for (const h of ['cf-connecting-ip', 'true-client-ip', 'x-real-ip']) {
+      const v = normalizeIp(req.headers[h]);
+      if (v && !isPrivateIp(v)) return v;
+    }
+    return normalizeIp(req.ip) || normalizeIp(req.socket && req.socket.remoteAddress);
+  }
+  // Stored rows may still hold an old private proxy IP; never show those.
+  function publicIpOrNull(ip) {
+    const v = normalizeIp(ip);
+    return v && !isPrivateIp(v) ? v : null;
+  }
+
   // Free geo-IP (ipwho.is), cached per IP in memory + stored on the device
   // row. Private/local IPs are skipped. Never blocks activation for long.
   const geoCache = new Map();
   async function lookupGeo(ip) {
-    if (!ip || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)) {
+    if (isPrivateIp(ip)) {
       return { city: null, country: null };
     }
     if (geoCache.has(ip)) return geoCache.get(ip);
@@ -335,7 +370,7 @@ async function createApp(overrides = {}) {
         }
       }
     } catch { /* geo is best-effort */ }
-    geoCache.set(ip, result);
+    if (result.city || result.country) geoCache.set(ip, result);
     return result;
   }
 
@@ -393,7 +428,7 @@ async function createApp(overrides = {}) {
 
   app.post('/api/activate', async (req, res) => {
     try {
-      if (!activateLimiter(req.ip)) {
+      if (!activateLimiter(clientIp(req))) {
         return errorResponse(res, 429, 'rate_limited', 'Túl sok próbálkozás. Várj egy kicsit, majd próbáld újra.');
       }
       const { key, installationId, appVersion, deviceModel, channel, hwid } = req.body || {};
@@ -403,22 +438,22 @@ async function createApp(overrides = {}) {
       }
       const keyRow = await findKeyByPlaintext(key);
       if (!keyRow) {
-        await audit('activation_failed', null, 'invalid_key', req.ip);
+        await audit('activation_failed', null, 'invalid_key', clientIp(req));
         return errorResponse(res, 401, 'invalid_key', 'Érvénytelen aktiváló kulcs.');
       }
       const usability = keyUsabilityError(keyRow);
       if (usability) {
-        await audit('activation_failed', keyRow.id, usability.error, req.ip);
+        await audit('activation_failed', keyRow.id, usability.error, clientIp(req));
         return errorResponse(res, usability.status, usability.error, usability.message);
       }
       const wrongChannel = channelError(keyRow, channel);
       if (wrongChannel) {
-        await audit('activation_failed', keyRow.id, wrongChannel.error, req.ip);
+        await audit('activation_failed', keyRow.id, wrongChannel.error, clientIp(req));
         return errorResponse(res, wrongChannel.status, wrongChannel.error, wrongChannel.message);
       }
 
       const now = nowSeconds();
-      const geo = await lookupGeo(req.ip);
+      const geo = await lookupGeo(clientIp(req));
       let existing = await db.execute({
         sql: 'SELECT id, hwid FROM devices WHERE key_id = ? AND installation_id = ?',
         args: [keyRow.id, installationId],
@@ -440,7 +475,7 @@ async function createApp(overrides = {}) {
       }
       if (existing.rows.length > 0 && existing.rows[0].hwid && cleanHwidValue
           && existing.rows[0].hwid !== cleanHwidValue) {
-        await audit('activation_failed', keyRow.id, 'hwid_mismatch', req.ip);
+        await audit('activation_failed', keyRow.id, 'hwid_mismatch', clientIp(req));
         return errorResponse(res, 403, 'device_mismatch',
           'Ez a kulcs másik eszközhöz van kötve.');
       }
@@ -450,7 +485,7 @@ async function createApp(overrides = {}) {
           args: [keyRow.id],
         });
         if (Number(count.rows[0].c) >= Number(keyRow.max_devices)) {
-          await audit('activation_failed', keyRow.id, 'device_limit', req.ip);
+          await audit('activation_failed', keyRow.id, 'device_limit', clientIp(req));
           return errorResponse(
             res,
             409,
@@ -470,7 +505,7 @@ async function createApp(overrides = {}) {
             now,
             now,
             cleanHwidValue,
-            req.ip || null,
+            clientIp(req) || null,
             geo.city,
             geo.country,
           ],
@@ -483,7 +518,7 @@ async function createApp(overrides = {}) {
             cleanOptionalString(appVersion, 64),
             cleanOptionalString(deviceModel, 128),
             cleanHwidValue,
-            req.ip || null,
+            clientIp(req) || null,
             geo.city,
             geo.country,
             existing.rows[0].id,
@@ -494,7 +529,7 @@ async function createApp(overrides = {}) {
         sql: 'UPDATE activation_keys SET last_used_at = ? WHERE id = ?',
         args: [now, keyRow.id],
       });
-      await audit('activated', keyRow.id, installationId, req.ip);
+      await audit('activated', keyRow.id, installationId, clientIp(req));
       return successResponse(res, keyRow, installationId);
     } catch (err) {
       console.error('[SZABY] /api/activate hiba:', err);
@@ -533,7 +568,7 @@ async function createApp(overrides = {}) {
         return errorResponse(res, 403, 'device_mismatch', 'Ez a kulcs másik eszközhöz van kötve.');
       }
       const now = nowSeconds();
-      const geo = await lookupGeo(req.ip);
+      const geo = await lookupGeo(clientIp(req));
       await db.execute({
         sql: 'UPDATE devices SET last_seen = ?, app_version = COALESCE(?, app_version), device_model = COALESCE(?, device_model), hwid = COALESCE(hwid, ?), last_ip = ?, geo_city = COALESCE(?, geo_city), geo_country = COALESCE(?, geo_country) WHERE id = ?',
         args: [
@@ -541,7 +576,7 @@ async function createApp(overrides = {}) {
           cleanOptionalString(appVersion, 64),
           cleanOptionalString(deviceModel, 128),
           cleanHwidValue,
-          req.ip || null,
+          clientIp(req) || null,
           geo.city,
           geo.country,
           device.rows[0].id,
@@ -569,7 +604,7 @@ async function createApp(overrides = {}) {
         sql: 'DELETE FROM devices WHERE key_id = ? AND installation_id = ?',
         args: [payload.sub, installationId],
       });
-      await audit('deactivated', payload.sub, installationId, req.ip);
+      await audit('deactivated', payload.sub, installationId, clientIp(req));
       return res.json({ ok: true });
     } catch (err) {
       console.error('[SZABY] /api/deactivate hiba:', err);
@@ -637,7 +672,7 @@ async function createApp(overrides = {}) {
   // small payload, no personal data. Keeps only the newest 200 rows.
   app.post('/api/error-report', async (req, res) => {
     try {
-      if (!errorReportLimiter(req.ip)) {
+      if (!errorReportLimiter(clientIp(req))) {
         return errorResponse(res, 429, 'rate_limited', 'Túl sok hibajelentés.');
       }
       const { token, appVersion, type, message, stack } = req.body || {};
@@ -678,7 +713,7 @@ async function createApp(overrides = {}) {
         list.push({
           deviceModel: d.device_model, appVersion: d.app_version,
           hwid: d.hwid ? String(d.hwid).slice(0, 12) : null,
-          lastIp: d.last_ip || null, geoCity: d.geo_city || null, geoCountry: d.geo_country || null, lastSeen: toIso(Number(d.last_seen)),
+          lastIp: publicIpOrNull(d.last_ip), geoCity: d.geo_city || null, geoCountry: d.geo_country || null, lastSeen: toIso(Number(d.last_seen)),
         });
         byKey.set(d.key_id, list);
       }
@@ -742,7 +777,7 @@ async function createApp(overrides = {}) {
             args: [id, hashKey(normalized, keyPepper), normalized.slice(-4), cleanLabel,
               cleanKind, parsedMaxDevices, parsedDays ? now + parsedDays * 86400 : null, now],
           });
-          await audit('key_created_dev', id, cleanLabel, req.ip);
+          await audit('key_created_dev', id, cleanLabel, clientIp(req));
           return res.status(201).json({
             ok: true, key: plaintextKey, id, label: cleanLabel, kind: cleanKind,
             maxDevices: parsedMaxDevices,
@@ -765,7 +800,7 @@ async function createApp(overrides = {}) {
       const keyRow = await findKeyById(req.params.id);
       if (!keyRow) return errorResponse(res, 404, 'not_found', 'Nincs ilyen kulcs.');
       await handler(keyRow);
-      await audit(action, keyRow.id, keyRow.label, req.ip);
+      await audit(action, keyRow.id, keyRow.label, clientIp(req));
       return res.json({ ok: true });
     } catch (err) {
       console.error('[SZABY] dev kulcsművelet hiba:', err);
@@ -805,7 +840,7 @@ async function createApp(overrides = {}) {
   app.use('/admin', express.static(publicDir, { index: false, maxAge: '1h' }));
 
   app.post('/admin/api/login', requireAdminHeader, async (req, res) => {
-    if (!loginLimiter(req.ip)) {
+    if (!loginLimiter(clientIp(req))) {
       return errorResponse(res, 429, 'rate_limited', 'Túl sok bejelentkezési próbálkozás. Várj 5 percet.');
     }
     if (!adminLoginEnabled) {
@@ -819,7 +854,7 @@ async function createApp(overrides = {}) {
       ? verifyPasswordScrypt(password, adminPasswordHash)
       : timingSafeStringEqual(password, adminPassword);
     if (!ok) {
-      await audit('admin_login_failed', null, null, req.ip);
+      await audit('admin_login_failed', null, null, clientIp(req));
       return errorResponse(res, 401, 'invalid_password', 'Hibás jelszó.');
     }
     const now = nowSeconds();
@@ -830,7 +865,7 @@ async function createApp(overrides = {}) {
       `${SESSION_COOKIE}=${session}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}` +
         (secure ? '; Secure' : '')
     );
-    await audit('admin_login', null, null, req.ip);
+    await audit('admin_login', null, null, clientIp(req));
     return res.json({ ok: true });
   });
 
@@ -900,7 +935,7 @@ async function createApp(overrides = {}) {
         deviceModel: device.device_model,
         firstSeen: toIso(Number(device.first_seen)),
         lastSeen: toIso(Number(device.last_seen)),
-        lastIp: device.last_ip || null,
+        lastIp: publicIpOrNull(device.last_ip),
         geoCity: device.geo_city || null,
         geoCountry: device.geo_country || null,
         hwid: device.hwid ? String(device.hwid).slice(0, 12) : null,
@@ -967,7 +1002,7 @@ async function createApp(overrides = {}) {
             now,
           ],
         });
-        await audit('key_created', id, cleanLabel, req.ip);
+        await audit('key_created', id, cleanLabel, clientIp(req));
         return res.status(201).json({
           ok: true,
           key: plaintextKey, // Csak most, egyszer jelenik meg!
@@ -988,7 +1023,7 @@ async function createApp(overrides = {}) {
     const keyRow = await findKeyById(req.params.id);
     if (!keyRow) return errorResponse(res, 404, 'not_found', 'Nincs ilyen kulcs.');
     await handler(keyRow);
-    await audit(action, keyRow.id, keyRow.label, req.ip);
+    await audit(action, keyRow.id, keyRow.label, clientIp(req));
     return res.json({ ok: true });
   }
 
