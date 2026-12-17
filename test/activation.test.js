@@ -323,3 +323,67 @@ test('felhasználólista csak dev tokennel', async () => {
   });
   assert.equal(bad.status, 403);
 });
+
+test('dev kulcskezelés: létrehozás, hosszabbítás, visszavonás, eszköz törlés, törlés', async () => {
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'dev kezelo', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-7777' },
+  });
+  const token = act.data.token;
+
+  // Rossz tokennel minden elutasítva.
+  const bad = await request('/api/dev/keys', {
+    method: 'POST', body: { token: 'rossz.token', label: 'x' },
+  });
+  assert.equal(bad.status, 403);
+
+  // Kulcs létrehozása dev tokennel (meghívó).
+  const created = await request('/api/dev/keys', {
+    method: 'POST', body: { token, label: 'meghivott', days: 30, maxDevices: 1, kind: 'normal' },
+  });
+  assert.equal(created.status, 201);
+  assert.match(created.data.key, /^SZABY-/);
+  const id = created.data.id;
+
+  // Lista tartalmazza id-val.
+  const list = await request('/api/dev/users', { method: 'POST', body: { token } });
+  const row = list.data.users.find((u) => u.id === id);
+  assert.ok(row);
+  assert.equal(row.label, 'meghivott');
+
+  // Aktiválás + eszköz törlés.
+  const userAct = await request('/api/activate', {
+    method: 'POST', body: { key: created.data.key, installationId: 'installation-user-8888' },
+  });
+  assert.equal(userAct.status, 200);
+  const reset = await request(`/api/dev/keys/${id}/reset-devices`, {
+    method: 'POST', body: { token },
+  });
+  assert.equal(reset.status, 200);
+
+  // Hosszabbítás + visszavonás + újraaktiválás.
+  const extend = await request(`/api/dev/keys/${id}/extend`, {
+    method: 'POST', body: { token, days: 30 },
+  });
+  assert.equal(extend.status, 200);
+  const revoke = await request(`/api/dev/keys/${id}/revoke`, {
+    method: 'POST', body: { token },
+  });
+  assert.equal(revoke.status, 200);
+  const reactivate = await request(`/api/dev/keys/${id}/reactivate`, {
+    method: 'POST', body: { token },
+  });
+  assert.equal(reactivate.status, 200);
+
+  // Törlés.
+  const del = await request(`/api/dev/keys/${id}/delete`, {
+    method: 'POST', body: { token },
+  });
+  assert.equal(del.status, 200);
+  const list2 = await request('/api/dev/users', { method: 'POST', body: { token } });
+  assert.ok(!list2.data.users.some((u) => u.id === id));
+});

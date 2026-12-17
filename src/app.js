@@ -683,7 +683,7 @@ async function createApp(overrides = {}) {
         byKey.set(d.key_id, list);
       }
       return res.json({ ok: true, users: keys.rows.map((r) => ({
-        label: r.label, kind: r.kind === 'dev' ? 'dev' : 'normal',
+        id: r.id, label: r.label, kind: r.kind === 'dev' ? 'dev' : 'normal',
         keyHint: r.key_hint, maxDevices: Number(r.max_devices),
         status: keyStatus(r),
         expiresAt: toIso(r.expires_at == null ? null : Number(r.expires_at)),
@@ -695,6 +695,111 @@ async function createApp(overrides = {}) {
       return errorResponse(res, 500, 'server_error', 'Szerverhiba.');
     }
   });
+
+
+  // Dev-only key management for the app (PLAYORA settings, top section):
+  // create / revoke / reactivate / extend / reset devices / delete.
+  // Every call requires a valid dev token in the body.
+  function requireDevPayload(req, res) {
+    const payload = verifyToken((req.body || {}).token);
+    if (!payload || payload.kind !== 'dev') {
+      errorResponse(res, 403, 'dev_only', 'Csak dev kulccsal érhető el.');
+      return null;
+    }
+    return payload;
+  }
+
+  app.post('/api/dev/keys', async (req, res) => {
+    try {
+      if (!requireDevPayload(req, res)) return undefined;
+      const { label, days, maxDevices, kind } = req.body || {};
+      const cleanKind = kind === 'dev' ? 'dev' : 'normal';
+      const cleanLabel = cleanOptionalString(label, 80) || '';
+      let parsedDays = null;
+      if (days !== null && days !== undefined && days !== '') {
+        parsedDays = Number(days);
+        if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 3650) {
+          return errorResponse(res, 400, 'invalid_request', 'Az érvényesség 1 és 3650 nap között lehet, vagy korlátlan.');
+        }
+      }
+      let parsedMaxDevices = 1;
+      if (maxDevices !== undefined && maxDevices !== null && maxDevices !== '') {
+        parsedMaxDevices = Number(maxDevices);
+        if (!Number.isInteger(parsedMaxDevices) || parsedMaxDevices < 1 || parsedMaxDevices > 100) {
+          return errorResponse(res, 400, 'invalid_request', 'A maximális eszközszám 1 és 100 között lehet.');
+        }
+      }
+      const now = nowSeconds();
+      const id = crypto.randomUUID();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const plaintextKey = generateActivationKey();
+        const normalized = normalizeKey(plaintextKey);
+        try {
+          await db.execute({
+            sql: `INSERT INTO activation_keys
+                    (id, key_hash, key_hint, label, kind, max_devices, expires_at, revoked_at, created_at, last_used_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
+            args: [id, hashKey(normalized, keyPepper), normalized.slice(-4), cleanLabel,
+              cleanKind, parsedMaxDevices, parsedDays ? now + parsedDays * 86400 : null, now],
+          });
+          await audit('key_created_dev', id, cleanLabel, req.ip);
+          return res.status(201).json({
+            ok: true, key: plaintextKey, id, label: cleanLabel, kind: cleanKind,
+            maxDevices: parsedMaxDevices,
+            expiresAt: toIso(parsedDays ? now + parsedDays * 86400 : null),
+          });
+        } catch (err) {
+          if (!String(err.message).toLowerCase().includes('unique')) throw err;
+        }
+      }
+      return errorResponse(res, 500, 'server_error', 'Nem sikerült kulcsot generálni. Próbáld újra.');
+    } catch (err) {
+      console.error('[SZABY] /api/dev/keys hiba:', err);
+      return errorResponse(res, 500, 'server_error', 'Szerverhiba.');
+    }
+  });
+
+  async function devKeyAction(req, res, action, handler) {
+    try {
+      if (!requireDevPayload(req, res)) return undefined;
+      const keyRow = await findKeyById(req.params.id);
+      if (!keyRow) return errorResponse(res, 404, 'not_found', 'Nincs ilyen kulcs.');
+      await handler(keyRow);
+      await audit(action, keyRow.id, keyRow.label, req.ip);
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('[SZABY] dev kulcsművelet hiba:', err);
+      return errorResponse(res, 500, 'server_error', 'Szerverhiba.');
+    }
+  }
+
+  app.post('/api/dev/keys/:id/revoke', (req, res) =>
+    devKeyAction(req, res, 'key_revoked_dev', async (keyRow) => {
+      await db.execute({ sql: 'UPDATE activation_keys SET revoked_at = ? WHERE id = ?', args: [nowSeconds(), keyRow.id] });
+    }));
+  app.post('/api/dev/keys/:id/reactivate', (req, res) =>
+    devKeyAction(req, res, 'key_reactivated_dev', async (keyRow) => {
+      await db.execute({ sql: 'UPDATE activation_keys SET revoked_at = NULL WHERE id = ?', args: [keyRow.id] });
+    }));
+  app.post('/api/dev/keys/:id/reset-devices', (req, res) =>
+    devKeyAction(req, res, 'devices_reset_dev', async (keyRow) => {
+      await db.execute({ sql: 'DELETE FROM devices WHERE key_id = ?', args: [keyRow.id] });
+    }));
+  app.post('/api/dev/keys/:id/extend', async (req, res) => {
+    const days = Number(req.body && req.body.days);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      return errorResponse(res, 400, 'invalid_request', 'A hosszabbítás 1 és 3650 nap között lehet.');
+    }
+    return devKeyAction(req, res, 'key_extended_dev', async (keyRow) => {
+      const base = Math.max(nowSeconds(), keyRow.expires_at == null ? 0 : Number(keyRow.expires_at));
+      await db.execute({ sql: 'UPDATE activation_keys SET expires_at = ? WHERE id = ?', args: [base + days * 86400, keyRow.id] });
+    });
+  });
+  app.post('/api/dev/keys/:id/delete', (req, res) =>
+    devKeyAction(req, res, 'key_deleted_dev', async (keyRow) => {
+      await db.execute({ sql: 'DELETE FROM devices WHERE key_id = ?', args: [keyRow.id] });
+      await db.execute({ sql: 'DELETE FROM activation_keys WHERE id = ?', args: [keyRow.id] });
+    }));
 
   app.get('/admin', (req, res) => res.sendFile(path.join(publicDir, 'admin.html')));
   app.use('/admin', express.static(publicDir, { index: false, maxAge: '1h' }));
