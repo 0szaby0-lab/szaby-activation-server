@@ -7,6 +7,7 @@ on:
       notes: { required: false, default: "" }
       name: { required: true }
       urls: { required: true }
+      prerelease: { required: false, default: "false" }
 permissions:
   contents: write
 jobs:
@@ -18,12 +19,30 @@ jobs:
           i=0
           IFS=',' read -ra URLS <<< "${{ inputs.urls }}"
           for u in "${URLS[@]}"; do curl -fL "$u" -o "part$i"; i=$((i+1)); done
-          rm -f "${{ inputs.name }}"
-          i=0
-          while [ -f "part$i" ]; do cat "part$i" >> "${{ inputs.name }}"; i=$((i+1)); done
-          ls -l "${{ inputs.name }}"
+          cat part* > "${{ inputs.name }}" 2>/dev/null || true
+          ls -l
       - name: Release letrehozasa es feltoltes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ inputs.tag }}" "${{ inputs.name }}" --repo "$GITHUB_REPOSITORY" --title "${{ inputs.title }}" --notes "${{ inputs.notes }}" || gh release upload "${{ inputs.tag }}" "${{ inputs.name }}" --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f "${{ inputs.name }}"
+          i=0
+          while [ -f "part$i" ]; do cat "part$i" >> "${{ inputs.name }}"; i=$((i+1)); done
+          ls -l "${{ inputs.name }}"
+          FLAGS=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then FLAGS="--prerelease"; else FLAGS="--latest"; fi
+          gh release create "${{ inputs.tag }}" "${{ inputs.name }}" --repo "$GITHUB_REPOSITORY" --title "${{ inputs.title }}" --notes "${{ inputs.notes }}" $FLAGS || gh release upload "${{ inputs.tag }}" "${{ inputs.name }}" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" $FLAGS || true
+      - name: Regi kiadasok torlese
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx "${{ inputs.name }}"
+          WANT_PRE="${{ inputs.prerelease }}"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name, (.prerelease|tostring)] | @tsv' |
+          while IFS=$'\t' read -r tag pre; do
+            if [ "$tag" != "${{ inputs.tag }}" ] && [ "$tag" != "promo-v1" ] && [ "$pre" = "$WANT_PRE" ]; then
+              echo "Torles: $tag"
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+            fi
+          done
