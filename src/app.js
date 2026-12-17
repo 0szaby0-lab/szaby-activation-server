@@ -695,6 +695,37 @@ async function createApp(overrides = {}) {
   });
 
 
+  // Public supporters list for the PLAYORA About dialog: names only of
+  // buyers whose normal key is active and activated on a device.
+  // No key, device, IP or expiry data leaves the server here.
+  app.get('/api/supporters', async (req, res) => {
+    try {
+      const rows = await db.execute({
+        sql: `SELECT label FROM activation_keys
+              WHERE kind = 'normal' AND revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > ?)
+                AND label IS NOT NULL AND TRIM(label) <> ''
+                AND EXISTS (SELECT 1 FROM devices WHERE devices.key_id = activation_keys.id)
+              ORDER BY created_at ASC`,
+        args: [nowSeconds()],
+      });
+      const seen = new Set();
+      const supporters = [];
+      for (const r of rows.rows) {
+        const name = String(r.label).trim();
+        const folded = name.toLowerCase();
+        if (!seen.has(folded)) {
+          seen.add(folded);
+          supporters.push(name);
+        }
+      }
+      return res.json({ ok: true, supporters, total: supporters.length });
+    } catch (err) {
+      console.error('[SZABY] /api/supporters hiba:', err);
+      return errorResponse(res, 500, 'server_error', 'Szerverhiba.');
+    }
+  });
+
   // Dev-only user list for the app (dev mode): keys, devices/HWID, IP,
   // last activity. Requires a valid dev token.
   app.post('/api/dev/users', async (req, res) => {

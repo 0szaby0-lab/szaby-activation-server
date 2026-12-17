@@ -405,3 +405,27 @@ test('valódi kliens IP X-Forwarded-Forból, belső proxy cím nélkül', async 
   const me = list.data.users.find((u) => u.label === 'ip teszt');
   assert.equal(me.devices[0].lastIp, '203.0.113.7');
 });
+
+test('támogatók lista: csak aktív, aktivált normál kulcs neve, adat nélkül', async () => {
+  const buyer = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'Tamogato Teszt', days: 30, maxDevices: 1, kind: 'normal' },
+  });
+  // Not activated yet: must not appear.
+  let list = await request('/api/supporters');
+  assert.equal(list.status, 200);
+  assert.ok(!list.data.supporters.includes('Tamogato Teszt'));
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: buyer.data.key, installationId: 'installation-supporter-1' },
+  });
+  assert.equal(act.status, 200);
+  list = await request('/api/supporters');
+  assert.ok(list.data.supporters.includes('Tamogato Teszt'));
+  assert.equal(list.data.total, list.data.supporters.length);
+  // Names only: no key/device/IP fields anywhere in the payload.
+  assert.ok(!JSON.stringify(list.data).includes('SZABY-'));
+  assert.ok(!JSON.stringify(list.data).includes('installation-supporter'));
+  // Dev keys never appear as supporters.
+  assert.ok(!list.data.supporters.includes('dev lista'));
+});
