@@ -154,7 +154,7 @@
       <section id="tab-messages" class="tab-panel" hidden>
         <div class="card glass">
           <h2>Üzenet küldése az appba</h2>
-          <p class="muted small form-intro">Az üzenet az app következő lekérdezésekor jelenik meg a címzettnél.</p>
+          <p class="muted small form-intro">Az üzenet az app következő lekérdezésekor jelenik meg a címzettnél. Értesítés csak a dev verzióban működik, release-ben ablak jelenik meg.</p>
           <div class="message-form">
             <div>
               <label for="message-target-type">Címzett</label>
@@ -171,6 +171,14 @@
             <div id="message-device-wrap" hidden>
               <label for="message-device">Eszköz</label>
               <select id="message-device"></select>
+            </div>
+            <div>
+              <label for="message-mode">Megjelenés</label>
+              <select id="message-mode">
+                <option value="both" selected>Mindkettő (ablak + értesítés)</option>
+                <option value="dialog">Csak ablak</option>
+                <option value="notification">Csak értesítés</option>
+              </select>
             </div>
             <div>
               <label for="message-expires">Lejárat</label>

@@ -92,13 +92,15 @@ async function migrate(db) {
          updated_at INTEGER NOT NULL,
          PRIMARY KEY (day, installation_id, network, type)
        )`,
-      // Appba küldött üzenetek (target_type: all | key | installation).
+      // Appba küldött üzenetek (target_type: all | key | installation;
+      // mode: dialog | notification | both, alap dialog = régi viselkedés).
       `CREATE TABLE IF NOT EXISTS app_messages (
          id INTEGER PRIMARY KEY AUTOINCREMENT,
          target_type TEXT NOT NULL DEFAULT 'all',
          target_id TEXT,
          title TEXT NOT NULL,
          body TEXT NOT NULL,
+         mode TEXT NOT NULL DEFAULT 'dialog',
          created_at INTEGER NOT NULL,
          expires_at INTEGER
        )`,
@@ -141,6 +143,10 @@ async function migrate(db) {
     if (!devCols.rows.some((row) => row.name === name)) {
       await db.execute(`ALTER TABLE devices ADD COLUMN ${name} ${type}`);
     }
+  }
+  const msgCols = await db.execute('PRAGMA table_info(app_messages)');
+  if (!msgCols.rows.some((row) => row.name === 'mode')) {
+    await db.execute("ALTER TABLE app_messages ADD COLUMN mode TEXT NOT NULL DEFAULT 'dialog'");
   }
   const cols = await db.execute('PRAGMA table_info(activation_keys)');
   if (!cols.rows.some((row) => row.name === 'kind')) {

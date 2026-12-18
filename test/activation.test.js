@@ -713,6 +713,28 @@ test('üzenetek: admin küldés, app lekérés célzás + lastMessageId, törlé
     body: { targetType: 'all', title: 'Mindenkinek', body: 'Szia mindenkinek!', expiresInDays: 7 },
   });
   assert.equal(all.status, 201);
+  // Mode nélkül régi viselkedés: dialog.
+  assert.equal(all.data.message.mode, 'dialog');
+
+  const both = await request('/admin/api/messages', {
+    method: 'POST', cookie: adminCookie,
+    body: { targetType: 'all', title: 'Mindketto', body: 'Ablak es ertesites', mode: 'both', expiresInDays: 7 },
+  });
+  assert.equal(both.status, 201);
+  assert.equal(both.data.message.mode, 'both');
+
+  const notifOnly = await request('/admin/api/messages', {
+    method: 'POST', cookie: adminCookie,
+    body: { targetType: 'installation', targetId: 'installation-heartbeat-1', title: 'Csak ertesites', body: 'Notif', mode: 'notification' },
+  });
+  assert.equal(notifOnly.status, 201);
+  assert.equal(notifOnly.data.message.mode, 'notification');
+
+  const badMode = await request('/admin/api/messages', {
+    method: 'POST', cookie: adminCookie,
+    body: { targetType: 'all', title: 'x', body: 'y', mode: 'popup' },
+  });
+  assert.equal(badMode.status, 400);
   const forKey = await request('/admin/api/messages', {
     method: 'POST', cookie: adminCookie,
     body: { targetType: 'key', targetId: targetKey.id, title: 'Csak neked', body: 'Titkos üzenet' },
@@ -740,14 +762,17 @@ test('üzenetek: admin küldés, app lekérés célzás + lastMessageId, törlé
   const other = await request('/api/messages', {
     method: 'POST', body: { installationId: 'installation-unknown-1' },
   });
-  assert.deepEqual(other.data.messages.map((m) => m.title), ['Mindenkinek']);
+  assert.deepEqual(other.data.messages.map((m) => m.title), ['Mindenkinek', 'Mindketto']);
+  assert.equal(other.data.messages.find((m) => m.title === 'Mindketto').mode, 'both');
+  assert.equal(other.data.messages.find((m) => m.title === 'Mindenkinek').mode, 'dialog');
 
   // lastMessageId: csak az újabbak.
   const newer = await request('/api/messages', {
     method: 'POST',
     body: { installationId: 'installation-heartbeat-1', lastMessageId: all.data.message.id },
   });
-  assert.deepEqual(newer.data.messages.map((m) => m.title), ['Csak neked']);
+  assert.deepEqual(newer.data.messages.map((m) => m.title), ['Mindketto', 'Csak ertesites', 'Csak neked']);
+  assert.equal(newer.data.messages[1].mode, 'notification');
 
   // Dev tokennel küldés + overview lista.
   const devKey = await request('/admin/api/keys', {
@@ -764,9 +789,10 @@ test('üzenetek: admin küldés, app lekérés célzás + lastMessageId, törlé
   assert.equal(devBad.status, 403);
   const devSent = await request('/api/dev/messages', {
     method: 'POST',
-    body: { token: devAct.data.token, targetType: 'installation', targetId: 'installation-heartbeat-1', title: 'Dev üzenet', body: 'Eszközre' },
+    body: { token: devAct.data.token, targetType: 'installation', targetId: 'installation-heartbeat-1', title: 'Dev üzenet', body: 'Eszközre', mode: 'both' },
   });
   assert.equal(devSent.status, 201);
+  assert.equal(devSent.data.message.mode, 'both');
 
   const devOverview = await request('/api/dev/overview', {
     method: 'POST', body: { token: devAct.data.token },

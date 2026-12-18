@@ -1254,6 +1254,7 @@ async function createApp(overrides = {}) {
           : 'Egy eszköz',
       title: r.title,
       body: r.body,
+      mode: ['dialog', 'notification', 'both'].includes(r.mode) ? r.mode : 'dialog',
       createdAt: toIso(Number(r.created_at)),
       expiresAt: r.expires_at == null ? null : toIso(Number(r.expires_at)),
       expired: r.expires_at != null && Number(r.expires_at) <= nowSeconds(),
@@ -1284,6 +1285,14 @@ async function createApp(overrides = {}) {
     if (!targetType && input.installationId) { targetType = 'installation'; targetId = input.installationId; }
     if (!['all', 'key', 'installation'].includes(targetType)) {
       return { status: 400, payload: { ok: false, error: 'invalid_request', message: 'A címzett típusa all, key vagy installation lehet.' } };
+    }
+    // mode: dialog (régi appok alapja) | notification | both.
+    // Hiányzó mode = dialog, hogy a release app viselkedése ne változzon.
+    const mode = input.mode === undefined || input.mode === null || input.mode === ''
+      ? 'dialog'
+      : String(input.mode);
+    if (!['dialog', 'notification', 'both'].includes(mode)) {
+      return { status: 400, payload: { ok: false, error: 'invalid_request', message: 'A mód dialog, notification vagy both lehet.' } };
     }
     const title = cleanOptionalString(input.title, 120);
     const text = cleanOptionalString(input.body, 2000);
@@ -1319,9 +1328,9 @@ async function createApp(overrides = {}) {
       expiresAt = now + days * 86400;
     }
     const inserted = await db.execute({
-      sql: `INSERT INTO app_messages (target_type, target_id, title, body, created_at, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?)`,
-      args: [targetType, targetId, title, text, now, expiresAt],
+      sql: `INSERT INTO app_messages (target_type, target_id, title, body, mode, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      args: [targetType, targetId, title, text, mode, now, expiresAt],
     });
     const id = Number(inserted.lastInsertRowid);
     await audit(source === 'dev' ? 'message_created_dev' : 'message_created',
@@ -1728,6 +1737,7 @@ async function createApp(overrides = {}) {
           id: Number(r.id),
           title: r.title,
           body: r.body,
+          mode: ['dialog', 'notification', 'both'].includes(r.mode) ? r.mode : 'dialog',
           createdAt: toIso(Number(r.created_at)),
           expiresAt: r.expires_at == null ? null : toIso(Number(r.expires_at)),
         })),

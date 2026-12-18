@@ -949,6 +949,7 @@ function renderMessages() {
           <div class="item-subtitle">${escapeHtml(m.targetLabel || 'Mindenki')} · ${formatDate(m.createdAt)} · ${escapeHtml(relativeTime(m.createdAt))}${m.expiresAt ? ` · lejár: ${formatDate(m.expiresAt)}` : ' · korlátlan'}</div>
         </div>
         <div class="badges">
+          <span class="badge">${m.mode === 'notification' ? 'Csak értesítés' : m.mode === 'both' ? 'Ablak + értesítés' : 'Csak ablak'}</span>
           ${m.expired ? '<span class="badge badge-expired">Lejárt</span>' : '<span class="badge badge-active">Aktív</span>'}
           <button class="btn btn-small btn-danger" data-message-delete="${m.id}">Törlés</button>
         </div>
@@ -983,6 +984,7 @@ $('message-send').addEventListener('click', async () => {
   const expires = $('message-expires').value;
   const body = {
     targetType,
+    mode: $('message-mode').value,
     title: $('message-title').value.trim(),
     body: $('message-body').value.trim(),
     expiresInDays: expires === 'unlimited' ? null : Number(expires),
