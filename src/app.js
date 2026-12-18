@@ -533,7 +533,8 @@ async function createApp(overrides = {}) {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+      "default-src 'self'; script-src 'self'; style-src 'self'; " +
+        "img-src 'self' data: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com; " +
         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     if (isProduction || req.secure) {

@@ -6,8 +6,9 @@
   <meta name="robots" content="noindex, nofollow">
   <meta name="color-scheme" content="dark light">
   <title>SZABY — Aktiválás admin</title>
-  <script src="/admin/theme.js?v=20261218c"></script>
-  <link rel="stylesheet" href="/admin/admin.css?v=20261218c">
+  <script src="/admin/theme.js?v=20261218d"></script>
+  <link rel="stylesheet" href="/admin/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/admin/admin.css?v=20261218d">
 </head>
 <body>
   <svg class="svg-defs" aria-hidden="true"><defs><linearGradient id="szaby-progress-gradient" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs></svg>
@@ -140,8 +141,7 @@
             </div>
           </div>
           <div class="map-wrap" id="map-wrap">
-            <div id="map-svg"></div>
-            <div id="map-tooltip" class="map-tooltip" hidden></div>
+            <div id="leaflet-map" aria-label="Valódi térkép az eszközök helyével"></div>
           </div>
           <div id="map-info" class="map-info muted small">Kattints egy pontra a részletekért.</div>
         </div>
@@ -297,6 +297,7 @@
 
   <div id="toast-wrap" class="toast-wrap" aria-live="polite"></div>
 
-  <script src="/admin/admin.js?v=20261218c"></script>
+  <script src="/admin/leaflet/leaflet.js"></script>
+  <script src="/admin/admin.js?v=20261218d"></script>
 </body>
 </html>

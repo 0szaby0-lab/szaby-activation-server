@@ -221,6 +221,7 @@ function applyTheme(theme) {
   const icon = theme === 'light' ? '☀️' : '🌙';
   $('theme-toggle').textContent = icon;
   $('theme-toggle-login').textContent = theme === 'light' ? '☀️ Világos mód' : '🌙 Sötét mód';
+  if (typeof updateMapTiles === 'function') updateMapTiles();
 }
 
 function toggleTheme() {
@@ -823,38 +824,56 @@ function renderAds() {
       : '<p class="muted center empty-state">Még egyetlen eszközről sem jött reklám statisztika.</p>'}`;
 }
 
-// --- Térkép (külső szolgáltatás nélkül, egyszerűsített világtérkép) -----------
-// Equirectangular vetítés: x = (lon + 180) / 360, y = (90 - lat) / 180.
-// A kontinensek egyszerűsített [lon, lat] poligonokból állnak.
+// --- Térkép (valódi, közelíthető: Leaflet + OpenStreetMap/CARTO csempe) ---
+// Sötét témában CARTO dark, világosban OSM csempe. A régi stilizált
+// térkép egy revert commitban visszaállítható.
 
-const WORLD_POLYGONS = [
-  // Észak-Amerika + Grönland
-  [[-168,66],[-140,70],[-125,71],[-110,68],[-95,69],[-85,66],[-80,62],[-78,58],[-70,58],[-65,50],[-60,46],[-70,42],[-74,39],[-76,35],[-80,31],[-81,25],[-84,30],[-89,30],[-94,29],[-97,26],[-97,22],[-94,18],[-90,21],[-87,21],[-86,16],[-83,9],[-79,9],[-83,15],[-90,14],[-95,16],[-97,16],[-102,18],[-105,20],[-110,24],[-114,29],[-117,33],[-122,37],[-124,42],[-124,48],[-130,54],[-140,60],[-152,60],[-162,58]],
-  [[-58,64],[-52,60],[-44,60],[-40,63],[-32,68],[-22,70],[-20,76],[-30,82],[-45,80],[-55,76],[-58,68]],
-  // Dél-Amerika
-  [[-79,9],[-72,12],[-64,10],[-52,5],[-44,-3],[-35,-8],[-39,-15],[-40,-22],[-48,-26],[-52,-33],[-58,-39],[-65,-41],[-65,-45],[-68,-50],[-69,-54],[-71,-54],[-74,-50],[-73,-44],[-73,-37],[-71,-30],[-70,-20],[-70,-18],[-75,-15],[-77,-12],[-80,-5],[-80,1],[-77,4]],
-  // Afrika
-  [[-6,35],[10,37],[11,34],[20,32],[30,31],[35,28],[38,22],[40,15],[43,12],[48,11],[51,12],[48,5],[42,-2],[40,-10],[40,-18],[36,-22],[33,-26],[28,-33],[20,-35],[17,-32],[15,-27],[12,-18],[13,-10],[9,-1],[9,4],[4,6],[-2,5],[-8,5],[-13,8],[-17,15],[-17,21],[-16,24],[-13,28],[-9,31]],
-  // Európa (átfedő részek, egy kitöltéssel)
-  [[-9,37],[-9,44],[-2,44],[3,42],[3,39],[0,38],[-2,37]],
-  [[-5,48],[0,50],[5,53],[10,54],[14,54],[18,56],[21,55],[24,58],[28,59],[30,55],[28,50],[24,48],[20,46],[14,46],[8,44],[3,43],[0,46],[-2,48]],
-  [[5,58],[5,61],[10,65],[14,67],[20,70],[28,71],[30,66],[28,61],[24,60],[21,60],[18,57],[12,56],[8,57]],
-  [[-5,50],[-3,53],[-5,56],[-3,58],[-1,55],[1,52],[0,50]],
-  [[8,44],[12,46],[14,45],[16,42],[18,40],[16,38],[16,40],[14,41],[12,42],[10,44]],
-  [[14,46],[20,46],[24,48],[28,46],[28,42],[23,40],[23,37],[21,38],[19,42],[15,44]],
-  // Ázsia
-  [[30,60],[32,66],[45,68],[60,69],[75,71],[95,72],[115,72],[135,72],[155,70],[170,67],[178,65],[165,60],[160,54],[156,51],[142,50],[141,45],[135,44],[130,42],[127,40],[122,38],[121,31],[118,25],[110,20],[108,12],[106,9],[103,2],[100,7],[98,13],[95,16],[92,21],[88,22],[85,19],[80,13],[77,8],[74,14],[72,20],[67,24],[61,25],[57,26],[59,22],[55,17],[52,15],[45,12],[43,12],[40,16],[38,21],[35,28],[36,33],[33,36],[30,36],[27,37],[23,37],[19,42],[23,46],[28,46],[32,47],[36,47],[40,48],[38,52],[34,55],[30,58]],
-  [[130,31],[133,34],[137,35],[140,36],[141,40],[142,44],[140,42],[139,38],[136,35],[132,33]],
-  [[95,5],[100,0],[104,-3],[106,-6],[102,-4],[97,2]],
-  [[109,1],[113,4],[117,6],[119,1],[117,-3],[110,-3]],
-  [[131,-1],[138,-2],[146,-6],[150,-9],[145,-8],[137,-7],[132,-4]],
-  // Ausztrália + Új-Zéland
-  [[113,-22],[114,-28],[115,-34],[118,-35],[124,-33],[130,-32],[134,-33],[136,-35],[139,-37],[142,-39],[145,-38],[147,-38],[150,-37],[153,-30],[153,-25],[151,-20],[149,-15],[146,-11],[143,-11],[142,-14],[141,-18],[140,-18],[136,-15],[136,-12],[132,-11],[130,-13],[126,-14],[122,-17],[118,-20],[114,-22]],
-  [[167,-45],[170,-43],[173,-41],[175,-38],[178,-37],[176,-40],[174,-42],[171,-44],[168,-47]],
-];
+let leafletMap = null;
+let leafletMarkers = null;
+let leafletTiles = null;
+let leafletTileTheme = null;
+let leafletFitted = false;
 
-function projectPoint(lat, lon) {
-  return { x: ((lon + 180) / 360) * 1000, y: ((90 - lat) / 180) * 500 };
+function mapTileLayer(theme) {
+  if (theme === 'light') {
+    return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> közreműködők',
+    });
+  }
+  return L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    maxZoom: 20,
+    subdomains: 'abcd',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> közreműködők &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  });
+}
+
+function updateMapTiles() {
+  if (!leafletMap || typeof L === 'undefined') return;
+  const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  if (theme === leafletTileTheme) return;
+  if (leafletTiles) leafletMap.removeLayer(leafletTiles);
+  leafletTiles = mapTileLayer(theme).addTo(leafletMap);
+  leafletTileTheme = theme;
+}
+
+function ensureLeafletMap() {
+  if (leafletMap || typeof L === 'undefined') return leafletMap;
+  const el = $('leaflet-map');
+  if (!el) return null;
+  leafletMap = L.map(el, { zoomControl: true, attributionControl: true })
+    .setView([46.5, 25], 6);
+  leafletMarkers = L.layerGroup().addTo(leafletMap);
+  updateMapTiles();
+  return leafletMap;
+}
+
+function mapPointInfo(device) {
+  const d = device;
+  const place = [d.geoCity, d.geoCountry].filter(Boolean).join(', ') || 'Ismeretlen hely';
+  return `${flagEmoji(d.geoCountryCode, d.geoCountry)} ${place} · ${d.deviceModel || 'Ismeretlen eszköz'}` +
+    `${d.keyLabel ? ` · ${d.keyLabel}` : ''} · ${d.online ? 'Online' : `Offline (utoljára: ${relativeTime(d.lastSeen)})`}` +
+    `${d.live ? ' · épp videót néz' : ''}`;
 }
 
 function renderMap() {
@@ -866,76 +885,48 @@ function renderMap() {
   $('map-empty').hidden = state.countries.length > 0;
   $('map-summary').innerHTML = state.countries.map((c) => countryRowHtml(c, true)).join('');
 
-  const graticule = [];
-  for (let lon = -150; lon <= 180; lon += 30) {
-    const x = ((lon + 180) / 360) * 1000;
-    graticule.push(`<line x1="${x}" y1="0" x2="${x}" y2="500" class="map-graticule" />`);
-  }
-  for (let lat = -60; lat <= 60; lat += 30) {
-    const y = ((90 - lat) / 180) * 500;
-    graticule.push(`<line x1="0" y1="${y}" x2="1000" y2="${y}" class="map-graticule" />`);
-  }
-  const land = WORLD_POLYGONS.map((polygon) => {
-    const points = polygon.map(([lon, lat]) => {
-      const p = projectPoint(lat, lon);
-      return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
-    }).join(' ');
-    return `<polygon points="${points}" class="map-land" />`;
-  }).join('');
+  const map = ensureLeafletMap();
+  if (!map) return;
+  updateMapTiles();
+  // A fül rejtve volt létrehozáskor: méret újraszámolása megjelenéskor.
+  setTimeout(() => map.invalidateSize(), 0);
 
   // Azonos koordinátájú pontok enyhe szétcsúsztatása.
   const seenAt = new Map();
-  state.mapPoints = located.map((d) => {
-    const key = `${d.geoLat.toFixed(2)},${d.geoLon.toFixed(2)}`;
+  leafletMarkers.clearLayers();
+  const latLngs = [];
+  for (const d of located) {
+    const key = `${Number(d.geoLat).toFixed(2)},${Number(d.geoLon).toFixed(2)}`;
     const index = seenAt.get(key) || 0;
     seenAt.set(key, index + 1);
-    const p = projectPoint(d.geoLat, d.geoLon);
     const angle = index * 2.4;
-    const radius = index === 0 ? 0 : 7 + index * 2;
-    return { device: d, x: p.x + Math.cos(angle) * radius, y: p.y + Math.sin(angle) * radius };
-  });
+    const offset = index === 0 ? 0 : 0.02 + index * 0.008;
+    const lat = Number(d.geoLat) + Math.sin(angle) * offset;
+    const lon = Number(d.geoLon) + Math.cos(angle) * offset;
+    latLngs.push([lat, lon]);
+    const icon = L.divIcon({
+      className: 'playora-map-marker-wrap',
+      html: `<span class="playora-map-marker ${d.online ? 'online' : 'offline'}">`
+        + `${d.online ? '<span class="playora-map-pulse"></span>' : ''}`
+        + `<span class="playora-map-dot"></span></span>`,
+      iconSize: [22, 22],
+      iconAnchor: [11, 11],
+    });
+    const marker = L.marker([lat, lon], { icon, title: d.geoCity || d.geoCountry || 'Eszköz' })
+      .bindPopup(escapeHtml(mapPointInfo(d)));
+    marker.on('click', () => { $('map-info').textContent = mapPointInfo(d); });
+    marker.addTo(leafletMarkers);
+  }
 
-  const points = state.mapPoints.map((point, index) => {
-    const d = point.device;
-    return `<g class="map-point ${d.online ? 'online' : 'offline'}" data-map-index="${index}" tabindex="0" role="button" aria-label="${escapeHtml(d.geoCity || d.geoCountry || 'Eszköz')}">
-      ${d.online ? `<circle cx="${point.x}" cy="${point.y}" r="6" class="map-pulse" />` : ''}
-      <circle cx="${point.x}" cy="${point.y}" r="5" class="map-dot" />
-    </g>`;
-  }).join('');
-
-  $('map-svg').innerHTML =
-    `<svg class="world-map" viewBox="0 0 1000 500" role="img" aria-label="Világtérkép az eszközök helyével">${graticule.join('')}${land}${points}</svg>`;
+  if (latLngs.length && !leafletFitted) {
+    leafletFitted = true;
+    if (latLngs.length === 1) {
+      map.setView(latLngs[0], 10);
+    } else {
+      map.fitBounds(L.latLngBounds(latLngs), { padding: [40, 40], maxZoom: 12 });
+    }
+  }
 }
-
-function mapPointInfo(point) {
-  const d = point.device;
-  const place = [d.geoCity, d.geoCountry].filter(Boolean).join(', ') || 'Ismeretlen hely';
-  return `${flagEmoji(d.geoCountryCode, d.geoCountry)} ${place} · ${d.deviceModel || 'Ismeretlen eszköz'}` +
-    `${d.keyLabel ? ` · ${d.keyLabel}` : ''} · ${d.online ? 'Online' : `Offline (utoljára: ${relativeTime(d.lastSeen)})`}` +
-    `${d.live ? ' · épp videót néz' : ''}`;
-}
-
-function showMapTooltip(point) {
-  const tooltip = $('map-tooltip');
-  tooltip.textContent = mapPointInfo(point);
-  tooltip.hidden = false;
-  tooltip.style.left = `${(point.x / 1000) * 100}%`;
-  tooltip.style.top = `${(point.y / 500) * 100}%`;
-}
-
-$('map-svg').addEventListener('pointerover', (event) => {
-  const el = event.target.closest('[data-map-index]');
-  if (!el) return;
-  showMapTooltip(state.mapPoints[Number(el.dataset.mapIndex)]);
-});
-$('map-svg').addEventListener('pointerleave', () => { $('map-tooltip').hidden = true; });
-$('map-svg').addEventListener('click', (event) => {
-  const el = event.target.closest('[data-map-index]');
-  if (!el) return;
-  const point = state.mapPoints[Number(el.dataset.mapIndex)];
-  showMapTooltip(point);
-  $('map-info').textContent = mapPointInfo(point);
-});
 
 // --- Üzenetek ------------------------------------------------------------------
 
