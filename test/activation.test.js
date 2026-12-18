@@ -538,8 +538,8 @@ test('heartbeat: ismeretlen eszköz nem hoz létre sort, ismert online + frissí
   assert.equal(unknown.status, 200);
   assert.equal(unknown.data.ok, true);
   assert.equal(unknown.data.known, false);
-  assert.equal(unknown.data.latestMain, '2.1');
-  assert.equal(unknown.data.latestDev, '2.6');
+  assert.equal(unknown.data.latestMain, '2.2');
+  assert.equal(unknown.data.latestDev, '2.7');
   assert.equal(unknown.data.updateStatus, 'update_available');
 
   const bad = await request('/api/heartbeat', {
@@ -556,12 +556,12 @@ test('heartbeat: ismeretlen eszköz nem hoz létre sort, ismert online + frissí
     body: { key: key.data.key, installationId: 'installation-heartbeat-1', appVersion: '2.0', channel: 'main', deviceModel: 'Pixel 9' },
   });
   assert.equal(act.status, 200);
-  assert.equal(act.data.latestMain, '2.1');
+  assert.equal(act.data.latestMain, '2.2');
   assert.equal(act.data.updateStatus, 'update_available');
 
   const hb = await request('/api/heartbeat', {
     method: 'POST',
-    body: { installationId: 'installation-heartbeat-1', appVersion: '2.1', channel: 'main' },
+    body: { installationId: 'installation-heartbeat-1', appVersion: '2.2', channel: 'main' },
   });
   assert.equal(hb.data.known, true);
   assert.equal(hb.data.updateStatus, 'up_to_date');
@@ -571,9 +571,9 @@ test('heartbeat: ismeretlen eszköz nem hoz létre sort, ismert online + frissí
   assert.ok(dev);
   assert.equal(dev.online, true);
   assert.equal(dev.channel, 'main');
-  assert.equal(dev.appVersion, '2.1');
+  assert.equal(dev.appVersion, '2.2');
   assert.equal(dev.updateStatus, 'up_to_date');
-  assert.equal(dev.latestVersion, '2.1');
+  assert.equal(dev.latestVersion, '2.2');
   assert.ok(dev.lastHeartbeat);
   assert.ok('geoLat' in dev && 'geoLon' in dev && 'geoCountryCode' in dev);
   // Ismeretlen heartbeat nem lett eszköz sor.
@@ -581,8 +581,8 @@ test('heartbeat: ismeretlen eszköz nem hoz létre sort, ismert online + frissí
 
   const overview = await request('/admin/api/overview', { cookie: adminCookie });
   assert.ok(overview.data.stats.onlineDevices >= 1);
-  assert.equal(overview.data.latestMain, '2.1');
-  assert.equal(overview.data.latestDev, '2.6');
+  assert.equal(overview.data.latestMain, '2.2');
+  assert.equal(overview.data.latestDev, '2.7');
 });
 
 test('élő néző + legnézettebb videó dedupe + ország lista', async () => {
@@ -776,7 +776,7 @@ test('üzenetek: admin küldés, app lekérés célzás + lastMessageId, törlé
   assert.ok(devOverview.data.adStats.total.impressions >= 9);
   assert.ok(Array.isArray(devOverview.data.topVideos));
   assert.ok(Array.isArray(devOverview.data.countries));
-  assert.equal(devOverview.data.latestDev, '2.6');
+  assert.equal(devOverview.data.latestDev, '2.7');
 
   // Törlés adminból: utána az app nem kapja meg.
   const del = await request(`/admin/api/messages/${forKey.data.message.id}`, {
@@ -826,8 +826,36 @@ test('lejáró kulcs figyelmeztetés + legújabb verzió állítás', async () =
 
   // Visszaállítás az alap értékre.
   const reset = await request('/admin/api/latest-versions', {
-    method: 'POST', cookie: adminCookie, body: { latestMain: '2.1', latestDev: '2.6' },
+    method: 'POST', cookie: adminCookie, body: { latestMain: '2.2', latestDev: '2.7' },
   });
-  assert.equal(reset.data.latestMain, '2.1');
-  assert.equal(reset.data.latestDev, '2.6');
+  assert.equal(reset.data.latestMain, '2.2');
+  assert.equal(reset.data.latestDev, '2.7');
+});
+
+test('valódi kliens IP Cloudflare mögött: cf-connecting-ip, nem a német edge', async () => {
+  // Render Cloudflare mögött: XFF = "kliens, cloudflare-edge(DE)".
+  const hb = await request('/api/heartbeat', {
+    method: 'POST',
+    extraHeaders: {
+      'cf-ray': 'test123-FRA',
+      'cf-connecting-ip': '86.120.10.20',
+      'x-forwarded-for': '86.120.10.20, 172.68.10.5',
+    },
+    body: { installationId: 'installation-heartbeat-1', appVersion: '2.2', channel: 'main' },
+  });
+  assert.equal(hb.status, 200);
+  let devices = await request('/admin/api/devices', { cookie: adminCookie });
+  let dev = devices.data.devices.find((d) => d.installationId === 'installation-heartbeat-1');
+  assert.equal(dev.lastIp, '86.120.10.20');
+
+  // cf-connecting-ip nélkül is a bal szélső (eredeti) XFF cím kell.
+  const hb2 = await request('/api/heartbeat', {
+    method: 'POST',
+    extraHeaders: { 'x-forwarded-for': '86.120.10.21, 172.68.10.5, 10.0.0.5' },
+    body: { installationId: 'installation-heartbeat-1', appVersion: '2.2', channel: 'main' },
+  });
+  assert.equal(hb2.status, 200);
+  devices = await request('/admin/api/devices', { cookie: adminCookie });
+  dev = devices.data.devices.find((d) => d.installationId === 'installation-heartbeat-1');
+  assert.equal(dev.lastIp, '86.120.10.21');
 });

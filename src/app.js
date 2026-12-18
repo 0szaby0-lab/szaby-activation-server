@@ -17,8 +17,8 @@ const ONLINE_WINDOW_SECONDS = 10 * 60;
 const LIVE_WINDOW_SECONDS = 2 * 60;
 // Legújabb app verziók (kis verziószám, pl. "2.1"). Env: LATEST_MAIN /
 // LATEST_DEV, adminból is állítható (DB-ben marad meg).
-const DEFAULT_LATEST_MAIN = '2.1';
-const DEFAULT_LATEST_DEV = '2.6';
+const DEFAULT_LATEST_MAIN = '2.2';
+const DEFAULT_LATEST_DEV = '2.7';
 const AD_NETWORKS = new Set(['hilltop', 'promo', 'all']);
 const AD_TYPES = new Set(['impression', 'skip', 'complete', 'click']);
 
@@ -419,10 +419,12 @@ async function createApp(overrides = {}) {
   }
 
 
-  // Real client IP behind Render's proxy. req.ip with 'trust proxy: 1'
-  // returns Render's internal hop (10.x), so parse X-Forwarded-For and
-  // take the rightmost public address (the one Render appended; anything
-  // a client spoofs sits further left). Falls back to req.ip.
+  // Real client IP. Render sits behind Cloudflare: the X-Forwarded-For
+  // chain is "client, cloudflare-edge, ..." so the RIGHTMOST public
+  // address is the Cloudflare edge (showed up as Germany/Frankfurt in
+  // admin), not the user. Cloudflare's own cf-connecting-ip (sent with
+  // cf-ray) is the original client; without it, the LEFTMOST public
+  // XFF entry is the original client.
   function isPrivateIp(ip) {
     return !ip || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|fe80:|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/i.test(ip);
   }
@@ -433,11 +435,21 @@ async function createApp(overrides = {}) {
     return v || null;
   }
   function clientIp(req) {
+    // Behind Cloudflare (cf-ray present): cf-connecting-ip / true-client-ip
+    // is the original client, set by Cloudflare itself.
+    if (req.headers['cf-ray']) {
+      for (const h of ['cf-connecting-ip', 'true-client-ip']) {
+        const v = normalizeIp(req.headers[h]);
+        if (v && !isPrivateIp(v)) return v;
+      }
+    }
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff) {
       const parts = xff.split(',').map(normalizeIp).filter(Boolean);
-      for (let i = parts.length - 1; i >= 0; i--) {
-        if (!isPrivateIp(parts[i])) return parts[i];
+      // Leftmost public = original client; later hops are proxies
+      // (Cloudflare edge in Germany, Render internal, ...).
+      for (const part of parts) {
+        if (!isPrivateIp(part)) return part;
       }
       if (parts.length) return parts[0];
     }
@@ -1501,6 +1513,7 @@ async function createApp(overrides = {}) {
       const previous = presence.get(installationId);
       const needGeo = devices.rows.some((d) => d.geo_lat == null || publicIpOrNull(d.last_ip) !== ip)
         || (playing && (!previous || previous.ip !== ip || !previous.city));
+      const ipChanged = devices.rows.some((d) => publicIpOrNull(d.last_ip) !== ip);
       const geo = needGeo
         ? await lookupGeo(ip)
         : {
@@ -1518,15 +1531,19 @@ async function createApp(overrides = {}) {
                        app_version = COALESCE(?, app_version),
                        device_model = COALESCE(?, device_model),
                        channel = ?, last_ip = ?,
-                       geo_city = COALESCE(?, geo_city),
-                       geo_country = COALESCE(?, geo_country),
-                       geo_country_code = COALESCE(?, geo_country_code),
-                       geo_lat = COALESCE(?, geo_lat),
-                       geo_lon = COALESCE(?, geo_lon),
+                       geo_city = CASE WHEN ? THEN ? ELSE COALESCE(?, geo_city) END,
+                       geo_country = CASE WHEN ? THEN ? ELSE COALESCE(?, geo_country) END,
+                       geo_country_code = CASE WHEN ? THEN ? ELSE COALESCE(?, geo_country_code) END,
+                       geo_lat = CASE WHEN ? THEN ? ELSE COALESCE(?, geo_lat) END,
+                       geo_lon = CASE WHEN ? THEN ? ELSE COALESCE(?, geo_lon) END,
                        now_playing = ?, now_playing_video_id = ?, now_playing_title = ?
                  WHERE installation_id = ?`,
           args: [now, now, appVersion, deviceModel, channel, ip || null,
-            geo.city, geo.country, geo.countryCode, geo.lat, geo.lon,
+            ipChanged ? 1 : 0, geo.city, geo.city,
+            ipChanged ? 1 : 0, geo.country, geo.country,
+            ipChanged ? 1 : 0, geo.countryCode, geo.countryCode,
+            ipChanged ? 1 : 0, geo.lat, geo.lat,
+            ipChanged ? 1 : 0, geo.lon, geo.lon,
             playing ? 1 : 0, videoId, videoTitle, installationId],
         });
       }
