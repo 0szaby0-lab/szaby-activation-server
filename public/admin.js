@@ -824,9 +824,9 @@ function renderAds() {
       : '<p class="muted center empty-state">Még egyetlen eszközről sem jött reklám statisztika.</p>'}`;
 }
 
-// --- Térkép (valódi, közelíthető: Leaflet + OpenStreetMap/CARTO csempe) ---
-// Sötét témában CARTO dark, világosban OSM csempe. A régi stilizált
-// térkép egy revert commitban visszaállítható.
+// --- Térkép (valódi, közelíthető: Leaflet + OpenStreetMap csempe) ---
+// OSM csempe kulcs nélkül (CARTO "API KEY REQUIRED" vízjeles csempét
+// adott, kiveve); sötét témában CSS szűrő sötétíti a csempe réteget.
 
 let leafletMap = null;
 let leafletMarkers = null;
@@ -834,26 +834,21 @@ let leafletTiles = null;
 let leafletTileTheme = null;
 let leafletFitted = false;
 
-function mapTileLayer(theme) {
-  if (theme === 'light') {
-    return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> közreműködők',
-    });
-  }
-  return L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    maxZoom: 20,
-    subdomains: 'abcd',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> közreműködők &copy; <a href="https://carto.com/attributions">CARTO</a>',
+function mapTileLayer() {
+  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> közreműködők',
   });
 }
 
 function updateMapTiles() {
   if (!leafletMap || typeof L === 'undefined') return;
   const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  if (!leafletTiles) leafletTiles = mapTileLayer().addTo(leafletMap);
   if (theme === leafletTileTheme) return;
-  if (leafletTiles) leafletMap.removeLayer(leafletTiles);
-  leafletTiles = mapTileLayer(theme).addTo(leafletMap);
+  // Dark theme: CSS filter on the tile pane only (markers untouched).
+  const pane = leafletMap.getPane('tilePane');
+  if (pane) pane.classList.toggle('tiles-dark', theme === 'dark');
   leafletTileTheme = theme;
 }
 
