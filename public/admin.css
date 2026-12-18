@@ -513,7 +513,7 @@ details.stack pre {
 .map-legend .dot { display: inline-block; vertical-align: middle; margin-right: 5px; }
 .map-wrap { position: relative; border-radius: var(--radius-sm); overflow: hidden; background: var(--map-bg); border: 1px solid var(--border); }
 #leaflet-map { height: 460px; width: 100%; z-index: 0; background: #101014; }
-.leaflet-tile-pane.tiles-dark { filter: invert(90%) hue-rotate(180deg) brightness(95%) contrast(90%); }
+.leaflet-tile-pane.tiles-dark { filter: invert(90%) hue-rotate(180deg) brightness(95%) contrast(90%) saturate(40%); }
 @media (max-width: 640px) { #leaflet-map { height: 380px; } }
 .playora-map-marker-wrap { background: transparent; border: none; }
 .playora-map-marker { position: relative; display: block; width: 22px; height: 22px; }
