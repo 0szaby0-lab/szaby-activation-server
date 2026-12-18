@@ -429,3 +429,405 @@ test('támogatók lista: csak aktív, aktivált normál kulcs neve, adat nélkü
   // Dev keys never appear as supporters.
   assert.ok(!list.data.supporters.includes('dev lista'));
 });
+
+test('admin audit/overview/devices: auth nélkül 401, bejelentkezve teljes adat', async () => {
+  for (const path of ['/admin/api/audit', '/admin/api/overview', '/admin/api/devices']) {
+    const denied = await request(path);
+    assert.equal(denied.status, 401, `${path} auth nélkül 401`);
+  }
+
+  const overview = await request('/admin/api/overview', { cookie: adminCookie });
+  assert.equal(overview.status, 200);
+  const s = overview.data.stats;
+  for (const field of ['totalKeys', 'activeKeys', 'revokedKeys', 'expiredKeys', 'devKeys',
+    'totalDevices', 'activeDevicesToday', 'activeDevices7d', 'errorReports',
+    'supporters', 'serverTime', 'uptimeSeconds']) {
+    assert.ok(field in s, `stats.${field} létezik`);
+  }
+  assert.ok(s.totalKeys >= 1);
+  assert.ok(s.devKeys >= 1);
+  assert.ok(s.totalDevices >= 1);
+  assert.ok(s.activeDevicesToday >= 1);
+  assert.ok(s.errorReports >= 1);
+  assert.ok(s.supporters >= 1);
+  assert.ok(overview.data.server.uptimeSeconds >= 0);
+  assert.ok(overview.data.server.time);
+
+  // A régi stats végpont is a bővített mezőket adja (kompatibilitás).
+  const stats = await request('/admin/api/stats', { cookie: adminCookie });
+  assert.equal(stats.data.stats.totalKeys, s.totalKeys);
+  assert.ok('devKeys' in stats.data.stats);
+
+  const audit = await request('/admin/api/audit', { cookie: adminCookie });
+  assert.equal(audit.status, 200);
+  assert.ok(Array.isArray(audit.data.audit));
+  assert.ok(audit.data.audit.length >= 1);
+  const created = audit.data.audit.find((a) => a.action === 'key_created' && a.keyLabel);
+  assert.ok(created, 'audit kulcs címkével joinolva');
+  assert.ok(created.keyHint);
+  assert.ok(created.createdAt);
+
+  const devices = await request('/admin/api/devices', { cookie: adminCookie });
+  assert.equal(devices.status, 200);
+  assert.ok(devices.data.devices.length >= 1);
+  const dev = devices.data.devices[0];
+  assert.ok('keyLabel' in dev && 'firstSeen' in dev && 'lastSeen' in dev);
+  assert.ok('installationId' in dev && 'hwidFull' in dev && 'lastIp' in dev);
+
+  // Kulcslista bővített mezői.
+  const keys = await request('/admin/api/keys', { cookie: adminCookie });
+  const withDevice = keys.data.keys.find((k) => k.deviceCount > 0);
+  assert.ok(withDevice.createdAt);
+  assert.ok('lastUsedAt' in withDevice && 'maxDevices' in withDevice);
+  assert.ok(withDevice.devices[0].firstSeen);
+  assert.ok(withDevice.devices[0].installationId);
+  assert.ok('hwidFull' in withDevice.devices[0]);
+});
+
+test('dev overview: dev token nélkül 403, dev tokennel minden egyben', async () => {
+  const bad = await request('/api/dev/overview', {
+    method: 'POST', body: { token: 'rossz.token' },
+  });
+  assert.equal(bad.status, 403);
+  assert.equal(bad.data.error, 'dev_only');
+
+  const noToken = await request('/api/dev/overview', { method: 'POST', body: {} });
+  assert.equal(noToken.status, 403);
+
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'dev overview', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-overview', hwid: 'd'.repeat(64) },
+  });
+  assert.equal(act.status, 200);
+
+  const overview = await request('/api/dev/overview', {
+    method: 'POST', body: { token: act.data.token },
+  });
+  assert.equal(overview.status, 200);
+  assert.ok(Array.isArray(overview.data.users));
+  assert.ok(Array.isArray(overview.data.errorReports));
+  assert.ok(Array.isArray(overview.data.audit));
+  assert.ok(overview.data.stats.totalKeys >= 1);
+  assert.ok('devKeys' in overview.data.stats);
+  assert.ok(overview.data.server.time);
+  const me = overview.data.users.find((u) => u.label === 'dev overview');
+  assert.ok(me);
+  assert.ok(me.createdAt);
+  assert.equal(me.deviceCount, 1);
+  assert.equal(me.devices[0].hwid, 'dddddddddddd');
+  assert.equal(me.devices[0].hwidFull, 'd'.repeat(64));
+  assert.ok(me.devices[0].firstSeen);
+  assert.equal(me.devices[0].installationId, 'installation-dev-overview');
+  // A régi dev users végpont is működik tovább, bővített mezőkkel.
+  const users = await request('/api/dev/users', {
+    method: 'POST', body: { token: act.data.token },
+  });
+  assert.equal(users.status, 200);
+  assert.ok(users.data.users.find((u) => u.label === 'dev overview').createdAt);
+});
+
+test('heartbeat: ismeretlen eszköz nem hoz létre sort, ismert online + frissítés állapot', async () => {
+  const unknown = await request('/api/heartbeat', {
+    method: 'POST',
+    body: { installationId: 'installation-unknown-1', appVersion: '2.0', channel: 'main' },
+  });
+  assert.equal(unknown.status, 200);
+  assert.equal(unknown.data.ok, true);
+  assert.equal(unknown.data.known, false);
+  assert.equal(unknown.data.latestMain, '2.1');
+  assert.equal(unknown.data.latestDev, '2.6');
+  assert.equal(unknown.data.updateStatus, 'update_available');
+
+  const bad = await request('/api/heartbeat', {
+    method: 'POST', body: { installationId: 'x' },
+  });
+  assert.equal(bad.status, 400);
+
+  const key = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'heartbeat teszt', days: 30, maxDevices: 1 },
+  });
+  const act = await request('/api/activate', {
+    method: 'POST',
+    body: { key: key.data.key, installationId: 'installation-heartbeat-1', appVersion: '2.0', channel: 'main', deviceModel: 'Pixel 9' },
+  });
+  assert.equal(act.status, 200);
+  assert.equal(act.data.latestMain, '2.1');
+  assert.equal(act.data.updateStatus, 'update_available');
+
+  const hb = await request('/api/heartbeat', {
+    method: 'POST',
+    body: { installationId: 'installation-heartbeat-1', appVersion: '2.1', channel: 'main' },
+  });
+  assert.equal(hb.data.known, true);
+  assert.equal(hb.data.updateStatus, 'up_to_date');
+
+  const devices = await request('/admin/api/devices', { cookie: adminCookie });
+  const dev = devices.data.devices.find((d) => d.installationId === 'installation-heartbeat-1');
+  assert.ok(dev);
+  assert.equal(dev.online, true);
+  assert.equal(dev.channel, 'main');
+  assert.equal(dev.appVersion, '2.1');
+  assert.equal(dev.updateStatus, 'up_to_date');
+  assert.equal(dev.latestVersion, '2.1');
+  assert.ok(dev.lastHeartbeat);
+  assert.ok('geoLat' in dev && 'geoLon' in dev && 'geoCountryCode' in dev);
+  // Ismeretlen heartbeat nem lett eszköz sor.
+  assert.ok(!devices.data.devices.some((d) => d.installationId === 'installation-unknown-1'));
+
+  const overview = await request('/admin/api/overview', { cookie: adminCookie });
+  assert.ok(overview.data.stats.onlineDevices >= 1);
+  assert.equal(overview.data.latestMain, '2.1');
+  assert.equal(overview.data.latestDev, '2.6');
+});
+
+test('élő néző + legnézettebb videó dedupe + ország lista', async () => {
+  const hb1 = await request('/api/heartbeat', {
+    method: 'POST',
+    body: {
+      installationId: 'installation-heartbeat-1', appVersion: '2.1', channel: 'main',
+      nowPlaying: { videoId: 'dQw4w9WgXcQ', title: 'Teszt videó', playing: true },
+    },
+  });
+  assert.equal(hb1.status, 200);
+  // Ugyanaz a videó 5 percen belül újra: nem duplázódik a nézés.
+  await request('/api/heartbeat', {
+    method: 'POST',
+    body: {
+      installationId: 'installation-heartbeat-1', appVersion: '2.1', channel: 'main',
+      nowPlaying: { videoId: 'dQw4w9WgXcQ', title: 'Teszt videó', playing: true },
+    },
+  });
+  // Kulcs nélküli élő néző is számol.
+  await request('/api/heartbeat', {
+    method: 'POST',
+    body: {
+      installationId: 'installation-unknown-live', appVersion: '2.1', channel: 'main',
+      nowPlaying: { videoId: 'abcDEF12345', title: 'Másik videó', playing: true },
+    },
+  });
+
+  const overview = await request('/admin/api/overview', { cookie: adminCookie });
+  assert.ok(overview.data.stats.liveViewers >= 2);
+  assert.equal(overview.data.live.count, overview.data.stats.liveViewers);
+  const mine = overview.data.live.viewers.find((v) => v.installationId === 'installation-heartbeat-1');
+  assert.ok(mine);
+  assert.equal(mine.known, true);
+  assert.equal(mine.videoId, 'dQw4w9WgXcQ');
+  assert.equal(mine.title, 'Teszt videó');
+  assert.equal(mine.keyLabel, 'heartbeat teszt');
+  const guest = overview.data.live.viewers.find((v) => v.installationId === 'installation-unknown-live');
+  assert.ok(guest);
+  assert.equal(guest.known, false);
+
+  const top = overview.data.topVideos.find((v) => v.videoId === 'dQw4w9WgXcQ');
+  assert.ok(top);
+  assert.equal(top.views, 1); // dedupe
+  assert.equal(top.viewers, 1);
+  assert.equal(top.title, 'Teszt videó');
+  assert.ok(top.lastWatchedAt);
+
+  assert.ok(Array.isArray(overview.data.countries));
+  const totalDevices = overview.data.countries.reduce((sum, c) => sum + c.devices, 0);
+  assert.equal(totalDevices, overview.data.stats.totalDevices);
+  for (const c of overview.data.countries) {
+    assert.ok('country' in c && 'online' in c && 'liveViewers' in c && Array.isArray(c.cities));
+  }
+
+  // Leállítás: playing=false -> kikerül az élő listából.
+  await request('/api/heartbeat', {
+    method: 'POST',
+    body: { installationId: 'installation-heartbeat-1', appVersion: '2.1', channel: 'main', nowPlaying: null },
+  });
+  const after = await request('/admin/api/overview', { cookie: adminCookie });
+  assert.ok(!after.data.live.viewers.some((v) => v.installationId === 'installation-heartbeat-1'));
+});
+
+test('reklám statisztika: events + számlálók, aggregálás, eszközönként', async () => {
+  const events = await request('/api/ad-stats', {
+    method: 'POST',
+    body: {
+      installationId: 'installation-heartbeat-1',
+      events: [
+        { type: 'impression', network: 'hilltop' },
+        { type: 'impression', network: 'hilltop', count: 2 },
+        { type: 'skip', network: 'hilltop' },
+        { type: 'impression', network: 'promo' },
+        { type: 'complete', network: 'promo' },
+        { type: 'rossz', network: 'hilltop' },
+      ],
+    },
+  });
+  assert.equal(events.status, 200);
+  assert.equal(events.data.accepted, 6);
+
+  const counters = await request('/api/ad-stats', {
+    method: 'POST',
+    body: { installationId: 'installation-unknown-ads', hilltopShown: 4, promoShown: 1, skipped: 2 },
+  });
+  assert.equal(counters.status, 200);
+  assert.equal(counters.data.accepted, 7);
+
+  const bad = await request('/api/ad-stats', {
+    method: 'POST', body: { installationId: 'installation-heartbeat-1', events: [] },
+  });
+  assert.equal(bad.status, 400);
+
+  const overview = await request('/admin/api/overview', { cookie: adminCookie });
+  const ads = overview.data.adStats;
+  assert.equal(ads.byNetwork.hilltop.impressions, 7);
+  assert.equal(ads.byNetwork.promo.impressions, 2);
+  assert.equal(ads.total.impressions, 9);
+  assert.equal(ads.total.skipped, 3);
+  assert.equal(ads.total.completed, 1);
+  assert.equal(ads.today.impressions, 9);
+  assert.equal(ads.last7Days.impressions, 9);
+  assert.equal(ads.daily.length, 7);
+  assert.ok(ads.byNetwork.hilltop.skipRate > 0);
+  assert.equal(overview.data.stats.adStats.total.impressions, 9);
+
+  const devices = await request('/admin/api/devices', { cookie: adminCookie });
+  const dev = devices.data.devices.find((d) => d.installationId === 'installation-heartbeat-1');
+  assert.equal(dev.adImpressions, 4);
+  assert.equal(dev.adStats.hilltop, 3);
+  assert.equal(dev.adStats.promo, 1);
+  assert.equal(dev.adStats.skipped, 1);
+});
+
+test('üzenetek: admin küldés, app lekérés célzás + lastMessageId, törlés, dev küldés', async () => {
+  const denied = await request('/admin/api/messages', {
+    method: 'POST', body: { targetType: 'all', title: 'x', body: 'y' },
+  });
+  assert.equal(denied.status, 401);
+
+  const keys = await request('/admin/api/keys', { cookie: adminCookie });
+  const targetKey = keys.data.keys.find((k) => k.label === 'heartbeat teszt');
+  assert.ok(targetKey);
+
+  const all = await request('/admin/api/messages', {
+    method: 'POST', cookie: adminCookie,
+    body: { targetType: 'all', title: 'Mindenkinek', body: 'Szia mindenkinek!', expiresInDays: 7 },
+  });
+  assert.equal(all.status, 201);
+  const forKey = await request('/admin/api/messages', {
+    method: 'POST', cookie: adminCookie,
+    body: { targetType: 'key', targetId: targetKey.id, title: 'Csak neked', body: 'Titkos üzenet' },
+  });
+  assert.equal(forKey.status, 201);
+  assert.equal(forKey.data.message.targetLabel.includes('heartbeat teszt'), true);
+
+  const badKey = await request('/admin/api/messages', {
+    method: 'POST', cookie: adminCookie,
+    body: { targetType: 'key', targetId: 'nincs-ilyen', title: 'x', body: 'y' },
+  });
+  assert.equal(badKey.status, 404);
+
+  // A célzott eszköz mindkettőt megkapja.
+  const mine = await request('/api/messages', {
+    method: 'POST', body: { installationId: 'installation-heartbeat-1' },
+  });
+  assert.equal(mine.status, 200);
+  const titles = mine.data.messages.map((m) => m.title);
+  assert.ok(titles.includes('Mindenkinek'));
+  assert.ok(titles.includes('Csak neked'));
+  assert.ok(mine.data.messages[0].createdAt);
+
+  // Idegen eszköz csak a mindenki-üzenetet kapja.
+  const other = await request('/api/messages', {
+    method: 'POST', body: { installationId: 'installation-unknown-1' },
+  });
+  assert.deepEqual(other.data.messages.map((m) => m.title), ['Mindenkinek']);
+
+  // lastMessageId: csak az újabbak.
+  const newer = await request('/api/messages', {
+    method: 'POST',
+    body: { installationId: 'installation-heartbeat-1', lastMessageId: all.data.message.id },
+  });
+  assert.deepEqual(newer.data.messages.map((m) => m.title), ['Csak neked']);
+
+  // Dev tokennel küldés + overview lista.
+  const devKey = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'dev uzenet', days: 30, maxDevices: 1, kind: 'dev' },
+  });
+  const devAct = await request('/api/activate', {
+    method: 'POST',
+    body: { key: devKey.data.key, installationId: 'installation-dev-msg-1', channel: 'dev', appVersion: '2.6' },
+  });
+  const devBad = await request('/api/dev/messages', {
+    method: 'POST', body: { token: 'rossz.token', targetType: 'all', title: 'x', body: 'y' },
+  });
+  assert.equal(devBad.status, 403);
+  const devSent = await request('/api/dev/messages', {
+    method: 'POST',
+    body: { token: devAct.data.token, targetType: 'installation', targetId: 'installation-heartbeat-1', title: 'Dev üzenet', body: 'Eszközre' },
+  });
+  assert.equal(devSent.status, 201);
+
+  const devOverview = await request('/api/dev/overview', {
+    method: 'POST', body: { token: devAct.data.token },
+  });
+  assert.ok(devOverview.data.messages.some((m) => m.title === 'Dev üzenet'));
+  assert.ok(Array.isArray(devOverview.data.expiringSoon));
+  assert.ok(devOverview.data.adStats.total.impressions >= 9);
+  assert.ok(Array.isArray(devOverview.data.topVideos));
+  assert.ok(Array.isArray(devOverview.data.countries));
+  assert.equal(devOverview.data.latestDev, '2.6');
+
+  // Törlés adminból: utána az app nem kapja meg.
+  const del = await request(`/admin/api/messages/${forKey.data.message.id}`, {
+    method: 'DELETE', cookie: adminCookie,
+  });
+  assert.equal(del.status, 200);
+  const afterDelete = await request('/api/messages', {
+    method: 'POST', body: { installationId: 'installation-heartbeat-1' },
+  });
+  assert.ok(!afterDelete.data.messages.some((m) => m.title === 'Csak neked'));
+  const delAgain = await request(`/admin/api/messages/${forKey.data.message.id}`, {
+    method: 'DELETE', cookie: adminCookie,
+  });
+  assert.equal(delAgain.status, 404);
+});
+
+test('lejáró kulcs figyelmeztetés + legújabb verzió állítás', async () => {
+  const soon = await request('/admin/api/keys', {
+    method: 'POST', cookie: adminCookie,
+    body: { label: 'hamar lejar', days: 3, maxDevices: 1 },
+  });
+  assert.equal(soon.status, 201);
+  const overview = await request('/admin/api/overview', { cookie: adminCookie });
+  const entry = overview.data.expiringSoon.find((k) => k.id === soon.data.id);
+  assert.ok(entry);
+  assert.equal(entry.label, 'hamar lejar');
+  assert.ok(entry.daysLeft >= 1 && entry.daysLeft <= 3);
+  assert.ok(overview.data.stats.keysExpiringSoon >= 1);
+  assert.equal(overview.data.stats.expiringSoonCount, overview.data.stats.keysExpiringSoon);
+
+  const badVersion = await request('/admin/api/latest-versions', {
+    method: 'POST', cookie: adminCookie, body: { latestMain: 'abc' },
+  });
+  assert.equal(badVersion.status, 400);
+
+  const set = await request('/admin/api/latest-versions', {
+    method: 'POST', cookie: adminCookie, body: { latestMain: '2.2' },
+  });
+  assert.equal(set.status, 200);
+  assert.equal(set.data.latestMain, '2.2');
+  const hb = await request('/api/heartbeat', {
+    method: 'POST',
+    body: { installationId: 'installation-heartbeat-1', appVersion: '2.1', channel: 'main' },
+  });
+  assert.equal(hb.data.updateStatus, 'update_available');
+  assert.equal(hb.data.latestVersion, '2.2');
+
+  // Visszaállítás az alap értékre.
+  const reset = await request('/admin/api/latest-versions', {
+    method: 'POST', cookie: adminCookie, body: { latestMain: '2.1', latestDev: '2.6' },
+  });
+  assert.equal(reset.data.latestMain, '2.1');
+  assert.equal(reset.data.latestDev, '2.6');
+});

@@ -97,6 +97,9 @@ npm run hash-password -- "a-jelszavad"   # a kapott értéket tedd ADMIN_PASSWOR
 | `POST /api/activate` | `{key, installationId, appVersion?, deviceModel?}` → token |
 | `POST /api/validate` | `{token, installationId, appVersion?, deviceModel?}` → friss token |
 | `POST /api/deactivate` | `{token, installationId}` → eszköz leválasztása |
+| `POST /api/heartbeat` | `{installationId, appVersion, channel, deviceModel?, nowPlaying:{videoId,title,playing}\|null}` → online/élő jelölés, válaszban `latestMain/latestDev/updateStatus`. Kulcs nélkül is hívható; ismeretlen eszközre nem hoz létre sort. A `nowPlaying` hiánya = nem játszik le semmit |
+| `POST /api/ad-stats` | `{installationId, events:[{type:'impression'\|'skip'\|'complete'\|'click', network:'hilltop'\|'promo', count?}]}` vagy számlálók (`hilltopShown`, `promoShown`, `hilltopSkipped`, `promoSkipped`, `hilltopCompleted`, `promoCompleted`, `skipped`, `completed`, `clicks`). Kulcs nélkül is működik |
+| `POST /api/messages` | `{installationId, token?, lastMessageId?}` → `{ok, messages:[{id,title,body,createdAt,expiresAt}]}` (mindenki + kulcsra/eszközre célzott, lejárt nélkül; `lastMessageId` nélkül legutóbbi 20) |
 
 Sikeres aktiválás/ellenőrzés válasza:
 
@@ -117,6 +120,43 @@ installationId, features:["ads"], iat, exp, graceUntil, jti}` (unix másodperc).
 Hibák: `{ok:false, error, message}` — `invalid_key`, `key_revoked`,
 `key_expired`, `device_limit`, `rate_limited`, `invalid_token`,
 `device_not_found`. A `message` magyar, közvetlenül megjeleníthető az appban.
+
+## Admin / dev végpontok (minden adat)
+
+Webes admin (bejelentkezett admin session kell, különben 401):
+
+| Végpont | Leírás |
+|---|---|
+| `GET /admin/api/overview` | Statisztika + `expiringSoon`, `adStats`, `live` (élő nézők), `topVideos`, `countries`, `messages`, `latestMain/latestDev`, szerverinfó |
+| `GET/POST /admin/api/messages`, `DELETE /admin/api/messages/:id` | App üzenetek listája / küldése (`{targetType:'all'\|'key'\|'installation', targetId?, title, body, expiresInDays?}`; `expiresInDays:null` = korlátlan, alap 30 nap) / törlése |
+| `POST /admin/api/latest-versions` | `{latestMain?, latestDev?}` — legújabb kis verziószámok állítása (DB-ben megmarad; env `LATEST_MAIN`/`LATEST_DEV` erősebb) |
+| `GET /admin/api/stats` | Ugyanaz a bővített statisztika (kompatibilitás) |
+| `GET /admin/api/keys` | Kulcsok minden mezővel + eszközök (HWID teljes is: `hwidFull`) |
+| `GET /admin/api/devices` | Összes eszköz egy listában, kulcs címkével |
+| `GET /admin/api/error-reports?limit=100` | Hibajelentések kulcs címkével |
+| `GET /admin/api/audit?limit=200` | Audit napló kulcs címkével összekötve |
+
+Statisztika mezők: összes/aktív/visszavont/lejárt/dev/normál/korlátlan kulcs,
+7 napon belül lejáró kulcsok (`keysExpiringSoon` + `expiringSoon` lista az overviewban),
+eszközök, online eszköz (`onlineDevices`, utolsó 10 perc), élő néző (`liveViewers`,
+utolsó 2 percben játszó heartbeat), aktív eszköz 24 órában (`activeDevicesToday`)
+és 7 napon belül (`activeDevices7d`), reklám statisztika (`adStats`: hálózatonként,
+ma / 7 nap / napi bontás, skip/complete arány), hibajelentések, támogatók,
+legújabb verziók (`latestMain` alap `2.1`, `latestDev` alap `2.6`), szerveridő/uptime.
+Eszközönként: `online`, `live`, `nowPlaying`, `channel`, `appVersion`, `latestVersion`,
+`updateStatus` (`up_to_date` / `update_available` / `unknown`), `adImpressions`, `adStats`,
+hely (`geoCity`, `geoCountry`, `geoCountryCode`, `geoLat`, `geoLon` — térképhez).
+A webes adminban Élő / Reklámok / Térkép / Üzenetek fül és sötét-világos mód kapcsoló is van.
+
+Dev tokenes (app dev panelje, érvényes dev token kell a body-ban, különben 403 `dev_only`):
+
+| Végpont | Leírás |
+|---|---|
+| `POST /api/dev/overview` | `{token}` → `{users, stats, errorReports, audit, expiringSoon, adStats, live, topVideos, countries, messages, latestMain, latestDev, server}` egy hívásban |
+| `POST /api/dev/messages` | `{token, targetType, targetId?, title, body, expiresInDays?}` → üzenet küldése appba |
+| `POST /api/dev/messages/:id/delete` | `{token}` → üzenet törlése |
+| `POST /api/dev/latest-versions` | `{token, latestMain?, latestDev?}` → legújabb verziók állítása |
+| `POST /api/dev/users` | `{token}` → felhasználó-/kulcslista eszközökkel (régi, kompatibilis) |
 
 ## Biztonsági megjegyzések
 

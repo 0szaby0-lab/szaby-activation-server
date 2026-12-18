@@ -82,25 +82,65 @@ async function migrate(db) {
          stack TEXT,
          created_at INTEGER NOT NULL
        )`,
+      // Reklám statisztika napi bontásban (day = YYYY-MM-DD, Europe/Bucharest).
+      `CREATE TABLE IF NOT EXISTS ad_stats_daily (
+         day TEXT NOT NULL,
+         installation_id TEXT NOT NULL,
+         network TEXT NOT NULL,
+         type TEXT NOT NULL,
+         count INTEGER NOT NULL DEFAULT 0,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (day, installation_id, network, type)
+       )`,
+      // Appba küldött üzenetek (target_type: all | key | installation).
+      `CREATE TABLE IF NOT EXISTS app_messages (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         target_type TEXT NOT NULL DEFAULT 'all',
+         target_id TEXT,
+         title TEXT NOT NULL,
+         body TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         expires_at INTEGER
+       )`,
+      // Nézett videók (eszköz+videó páronként 5 perces ablakban egy nézés).
+      `CREATE TABLE IF NOT EXISTS watch_events (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         installation_id TEXT NOT NULL,
+         video_id TEXT NOT NULL,
+         title TEXT,
+         created_at INTEGER NOT NULL
+       )`,
       `CREATE INDEX IF NOT EXISTS idx_devices_key ON devices(key_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_devices_installation ON devices(installation_id)`,
       `CREATE INDEX IF NOT EXISTS idx_error_reports_created ON error_reports(created_at)`,
       `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_ad_stats_day ON ad_stats_daily(day)`,
+      `CREATE INDEX IF NOT EXISTS idx_app_messages_created ON app_messages(created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_watch_events_video ON watch_events(video_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_watch_events_installation ON watch_events(installation_id, video_id, created_at)`,
     ],
     'write'
   );
-  // Dev keys: existing databases get the kind column ('normal' | 'dev').
+  // Eszköz oszlopok: meglévő adatbázisok ALTER TABLE-lel kapják meg őket.
   const devCols = await db.execute('PRAGMA table_info(devices)');
-  if (!devCols.rows.some((row) => row.name === 'hwid')) {
-    await db.execute('ALTER TABLE devices ADD COLUMN hwid TEXT');
-  }
-  if (!devCols.rows.some((row) => row.name === 'last_ip')) {
-    await db.execute('ALTER TABLE devices ADD COLUMN last_ip TEXT');
-  }
-  if (!devCols.rows.some((row) => row.name === 'geo_city')) {
-    await db.execute('ALTER TABLE devices ADD COLUMN geo_city TEXT');
-  }
-  if (!devCols.rows.some((row) => row.name === 'geo_country')) {
-    await db.execute('ALTER TABLE devices ADD COLUMN geo_country TEXT');
+  const deviceColumns = {
+    hwid: 'TEXT',
+    last_ip: 'TEXT',
+    geo_city: 'TEXT',
+    geo_country: 'TEXT',
+    geo_country_code: 'TEXT',
+    geo_lat: 'REAL',
+    geo_lon: 'REAL',
+    channel: 'TEXT',
+    last_heartbeat: 'INTEGER',
+    now_playing: 'INTEGER NOT NULL DEFAULT 0',
+    now_playing_video_id: 'TEXT',
+    now_playing_title: 'TEXT',
+  };
+  for (const [name, type] of Object.entries(deviceColumns)) {
+    if (!devCols.rows.some((row) => row.name === name)) {
+      await db.execute(`ALTER TABLE devices ADD COLUMN ${name} ${type}`);
+    }
   }
   const cols = await db.execute('PRAGMA table_info(activation_keys)');
   if (!cols.rows.some((row) => row.name === 'kind')) {

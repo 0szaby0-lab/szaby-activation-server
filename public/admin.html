@@ -4,101 +4,291 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="dark light">
   <title>SZABY — Aktiválás admin</title>
-  <link rel="stylesheet" href="/admin/admin.css">
+  <script src="/admin/theme.js?v=20261218c"></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261218c">
 </head>
 <body>
+  <svg class="svg-defs" aria-hidden="true"><defs><linearGradient id="szaby-progress-gradient" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs></svg>
+  <div class="bg-orbs" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span></div>
+
   <!-- Bejelentkezés -->
   <main id="login-view" class="login-wrap" hidden>
-    <div class="login-card">
+    <div class="login-card glass">
       <div class="brand">SZABY<span class="brand-outline">ADMIN</span></div>
-      <p class="muted">Aktiváló kulcsok kezelése</p>
+      <p class="muted">Aktiváló kulcsok, eszközök és napló — minden egy helyen.</p>
       <label for="login-password">Admin jelszó</label>
       <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••">
       <p id="login-error" class="error" hidden></p>
       <button id="login-button" class="btn btn-primary btn-block">Bejelentkezés</button>
+      <button id="theme-toggle-login" class="btn btn-ghost btn-block theme-toggle" title="Sötét / világos mód">🌙 Sötét mód</button>
     </div>
   </main>
 
   <!-- Panel -->
   <div id="panel-view" hidden>
-    <header class="topbar">
+    <header class="topbar glass">
       <div class="brand brand-small">SZABY<span class="brand-outline">ADMIN</span></div>
-      <button id="logout-button" class="btn btn-ghost">Kijelentkezés</button>
+      <div class="topbar-actions">
+        <span id="server-chip" class="server-chip" title="Szerveridő és futási idő"></span>
+        <label class="switch-wrap" title="Automatikus frissítés 30 másodpercenként">
+          <span class="switch-label">Auto</span>
+          <input id="auto-refresh" type="checkbox" class="switch-input">
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+        <button id="refresh-button" class="btn btn-ghost btn-icon" title="Frissítés most" aria-label="Frissítés">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <button id="theme-toggle" class="btn btn-ghost btn-icon theme-toggle" title="Sötét / világos mód" aria-label="Sötét / világos mód">🌙</button>
+        <button id="logout-button" class="btn btn-ghost">Kijelentkezés</button>
+      </div>
     </header>
 
     <main class="container">
+      <div class="stats-head">
+        <h1 class="page-title">Áttekintés</h1>
+        <span id="last-updated" class="muted small"></span>
+      </div>
       <section class="stats" id="stats"></section>
+      <section id="expiring-banner" class="expiring-banner" hidden></section>
+      <p id="global-error" class="error" hidden></p>
 
-      <section class="card">
-        <h2>Új aktiváló kulcs</h2>
-        <div class="form-grid">
-          <div>
-            <label for="create-label">Címke (kinek adod)</label>
-            <input id="create-label" type="text" maxlength="80" placeholder="Pl. Pisti">
+      <nav class="tabs glass" id="tabs" aria-label="Admin szekciók">
+        <button class="tab active" data-tab="keys">Kulcsok <span class="tab-count" id="count-keys"></span></button>
+        <button class="tab" data-tab="devices">Eszközök <span class="tab-count" id="count-devices"></span></button>
+        <button class="tab" data-tab="live">Élő <span class="tab-count live-count" id="count-live"></span></button>
+        <button class="tab" data-tab="ads">Reklámok <span class="tab-count" id="count-ads"></span></button>
+        <button class="tab" data-tab="map">Térkép</button>
+        <button class="tab" data-tab="messages">Üzenetek <span class="tab-count" id="count-messages"></span></button>
+        <button class="tab" data-tab="errors">Hibajelentések <span class="tab-count" id="count-errors"></span></button>
+        <button class="tab" data-tab="audit">Napló <span class="tab-count" id="count-audit"></span></button>
+        <button class="tab tab-new" data-tab="create">+ Új kulcs</button>
+      </nav>
+
+      <!-- Kulcsok -->
+      <section id="tab-keys" class="tab-panel">
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="keys-search" type="search" placeholder="Keresés: címke, kulcs vége, eszköz, IP, HWID…">
           </div>
-          <div>
-            <label for="create-days">Érvényesség</label>
-            <select id="create-days-preset">
-              <option value="30">30 nap</option>
-              <option value="90">90 nap</option>
-              <option value="365" selected>365 nap</option>
-              <option value="custom">Egyéni nap…</option>
-              <option value="unlimited">Korlátlan</option>
-            </select>
-            <input id="create-days-custom" type="number" min="1" max="3650" placeholder="Napok száma" hidden>
-          </div>
-          <div>
-            <label for="create-kind">Kulcs típusa</label>
-            <select id="create-kind">
-              <option value="normal" selected>Normál (fő verzió)</option>
-              <option value="dev">DEV (csak dev verzió)</option>
-            </select>
-          </div>
-          <div>
-            <label for="create-max-devices">Max. eszköz</label>
-            <input id="create-max-devices" type="number" min="1" max="100" value="1">
-          </div>
-          <div class="form-action">
-            <button id="create-button" class="btn btn-primary btn-block">Kulcs létrehozása</button>
-          </div>
+          <select id="keys-sort" aria-label="Rendezés">
+            <option value="newest">Legújabb elöl</option>
+            <option value="expiry">Lejárat szerint</option>
+            <option value="last-used">Utolsó használat</option>
+            <option value="label">Címke A–Z</option>
+          </select>
         </div>
-        <p id="create-error" class="error" hidden></p>
+        <div class="chips" id="keys-chips"></div>
+        <div id="key-list" class="card-list"></div>
+        <p id="keys-empty" class="muted center empty-state" hidden></p>
       </section>
 
-      <section class="card">
-        <div class="list-head">
-          <h2>Kulcsok</h2>
-          <input id="search" type="search" placeholder="Keresés címke vagy kulcs vége alapján…">
+      <!-- Eszközök -->
+      <section id="tab-devices" class="tab-panel" hidden>
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="devices-search" type="search" placeholder="Keresés: modell, kulcs címke, IP, város, HWID, app verzió…">
+          </div>
+          <select id="devices-sort" aria-label="Rendezés">
+            <option value="last-seen">Utoljára aktív</option>
+            <option value="first-seen">Első aktivitás</option>
+            <option value="model">Modell A–Z</option>
+          </select>
         </div>
-        <p id="list-error" class="error" hidden></p>
-        <div id="key-list" class="key-list"></div>
-        <p id="empty-state" class="muted center" hidden>Még nincs egyetlen kulcs sem. Hozz létre egyet fent.</p>
+        <div id="device-list" class="card-list"></div>
+        <p id="devices-empty" class="muted center empty-state" hidden></p>
       </section>
 
-      <section class="card">
-        <div class="list-head"><h2>Hibajelentések (dev)</h2></div>
-        <div id="error-list" class="key-list"></div>
-        <p id="error-empty" class="muted center" hidden>Még nincs hibajelentés.</p>
+      <!-- Élő nézők -->
+      <section id="tab-live" class="tab-panel" hidden>
+        <div class="live-hero card glass">
+          <div>
+            <div class="live-hero-label"><span class="live-dot"></span> Élő néző most</div>
+            <div class="live-hero-value" id="live-hero-value">0</div>
+            <div class="muted small" id="live-hero-sub">Az utolsó 2 percben játszó eszközök</div>
+          </div>
+          <div class="live-hero-side muted small" id="live-hero-side"></div>
+        </div>
+        <h2 class="section-title">Most nézett videók</h2>
+        <div id="live-list" class="card-list"></div>
+        <p id="live-empty" class="muted center empty-state" hidden>Épp senki nem néz videót.</p>
+        <h2 class="section-title">Legnézettebb videók</h2>
+        <div id="top-videos" class="card-list"></div>
+        <p id="top-videos-empty" class="muted center empty-state" hidden>Még nincs nézési adat.</p>
+        <h2 class="section-title">Országok</h2>
+        <div id="countries-list" class="card-list"></div>
+        <p id="countries-empty" class="muted center empty-state" hidden>Még nincs helyadat.</p>
+      </section>
+
+      <!-- Reklám statisztika -->
+      <section id="tab-ads" class="tab-panel" hidden>
+        <div id="ads-content"></div>
+      </section>
+
+      <!-- Térkép -->
+      <section id="tab-map" class="tab-panel" hidden>
+        <div class="card glass map-card">
+          <div class="map-head">
+            <h2>Honnan nézik?</h2>
+            <div class="map-legend muted small">
+              <span><span class="dot fresh"></span> Online</span>
+              <span><span class="dot"></span> Offline</span>
+              <span id="map-count"></span>
+            </div>
+          </div>
+          <div class="map-wrap" id="map-wrap">
+            <div id="map-svg"></div>
+            <div id="map-tooltip" class="map-tooltip" hidden></div>
+          </div>
+          <div id="map-info" class="map-info muted small">Kattints egy pontra a részletekért.</div>
+        </div>
+        <h2 class="section-title">Ország / város összesítő</h2>
+        <div id="map-summary" class="card-list"></div>
+        <p id="map-empty" class="muted center empty-state" hidden>Még nincs helyadat az eszközökről. A következő aktiválás / heartbeat után töltődik.</p>
+      </section>
+
+      <!-- Üzenetek -->
+      <section id="tab-messages" class="tab-panel" hidden>
+        <div class="card glass">
+          <h2>Üzenet küldése az appba</h2>
+          <p class="muted small form-intro">Az üzenet az app következő lekérdezésekor jelenik meg a címzettnél.</p>
+          <div class="message-form">
+            <div>
+              <label for="message-target-type">Címzett</label>
+              <select id="message-target-type">
+                <option value="all" selected>Mindenki</option>
+                <option value="key">Egy kulcs (felhasználó)</option>
+                <option value="installation">Egy eszköz</option>
+              </select>
+            </div>
+            <div id="message-key-wrap" hidden>
+              <label for="message-key">Kulcs</label>
+              <select id="message-key"></select>
+            </div>
+            <div id="message-device-wrap" hidden>
+              <label for="message-device">Eszköz</label>
+              <select id="message-device"></select>
+            </div>
+            <div>
+              <label for="message-expires">Lejárat</label>
+              <select id="message-expires">
+                <option value="1">1 nap</option>
+                <option value="7" selected>7 nap</option>
+                <option value="30">30 nap</option>
+                <option value="90">90 nap</option>
+                <option value="unlimited">Korlátlan</option>
+              </select>
+            </div>
+            <div class="message-title-wrap">
+              <label for="message-title">Cím</label>
+              <input id="message-title" type="text" maxlength="120" placeholder="Pl. Új verzió érhető el!">
+            </div>
+            <div class="message-body-wrap">
+              <label for="message-body">Szöveg</label>
+              <textarea id="message-body" rows="4" maxlength="2000" placeholder="Az üzenet szövege…"></textarea>
+            </div>
+            <div class="form-action">
+              <button id="message-send" class="btn btn-primary btn-block">Üzenet küldése</button>
+            </div>
+          </div>
+          <p id="message-error" class="error" hidden></p>
+        </div>
+        <h2 class="section-title">Korábbi üzenetek</h2>
+        <div id="message-list" class="card-list"></div>
+        <p id="messages-empty" class="muted center empty-state" hidden>Még nem küldtél üzenetet.</p>
+      </section>
+
+      <!-- Hibajelentések -->
+      <section id="tab-errors" class="tab-panel" hidden>
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="errors-search" type="search" placeholder="Keresés: típus, üzenet, app verzió, kulcs címke…">
+          </div>
+        </div>
+        <div class="chips" id="errors-chips"></div>
+        <div id="error-list" class="card-list"></div>
+        <p id="errors-empty" class="muted center empty-state" hidden></p>
+      </section>
+
+      <!-- Napló -->
+      <section id="tab-audit" class="tab-panel" hidden>
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="audit-search" type="search" placeholder="Keresés: művelet, kulcs címke, IP, részlet…">
+          </div>
+          <select id="audit-filter" aria-label="Művelet szűrő">
+            <option value="all">Minden művelet</option>
+          </select>
+        </div>
+        <div id="audit-list" class="card-list"></div>
+        <p id="audit-empty" class="muted center empty-state" hidden></p>
+      </section>
+
+      <!-- Új kulcs -->
+      <section id="tab-create" class="tab-panel" hidden>
+        <div class="card glass">
+          <h2>Új aktiváló kulcs</h2>
+          <p class="muted small form-intro">A kulcs létrehozás után <strong>egyszer</strong> jelenik meg — másold ki és küldd el annak, akinek szánod. A szerver csak a kulcs hash-ét tárolja.</p>
+          <div class="form-grid">
+            <div>
+              <label for="create-label">Címke (kinek adod)</label>
+              <input id="create-label" type="text" maxlength="80" placeholder="Pl. Pisti">
+            </div>
+            <div>
+              <label for="create-days-preset">Érvényesség</label>
+              <select id="create-days-preset">
+                <option value="30">30 nap</option>
+                <option value="90">90 nap</option>
+                <option value="365" selected>365 nap</option>
+                <option value="custom">Egyéni nap…</option>
+                <option value="unlimited">Korlátlan</option>
+              </select>
+              <input id="create-days-custom" type="number" min="1" max="3650" placeholder="Napok száma" hidden>
+            </div>
+            <div>
+              <label for="create-kind">Kulcs típusa</label>
+              <select id="create-kind">
+                <option value="normal" selected>Normál (fő verzió)</option>
+                <option value="dev">DEV (dev verzió is)</option>
+              </select>
+            </div>
+            <div>
+              <label for="create-max-devices">Max. eszköz</label>
+              <input id="create-max-devices" type="number" min="1" max="100" value="1">
+            </div>
+            <div class="form-action">
+              <button id="create-button" class="btn btn-primary btn-block">Kulcs létrehozása</button>
+            </div>
+          </div>
+          <p id="create-error" class="error" hidden></p>
+        </div>
       </section>
     </main>
   </div>
 
   <!-- Létrehozott kulcs modal -->
   <div id="key-modal" class="modal-backdrop" hidden>
-    <div class="modal">
-      <h2>Kulcs létrehozva</h2>
+    <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">Kulcs létrehozva</h2>
       <p class="muted">Ez a kulcs <strong>csak most</strong> jelenik meg. Másold ki és küldd el annak, akinek szánod.</p>
       <div class="key-box" id="created-key"></div>
       <p class="muted small" id="created-key-meta"></p>
       <div class="modal-actions">
         <button id="copy-key-button" class="btn btn-primary">Kulcs másolása</button>
+        <button id="share-key-button" class="btn" hidden>Megosztás</button>
         <button id="close-modal-button" class="btn btn-ghost">Bezárás</button>
       </div>
       <p id="copy-feedback" class="success" hidden>Másolva a vágólapra.</p>
     </div>
   </div>
 
-  <script src="/admin/admin.js"></script>
+  <div id="toast-wrap" class="toast-wrap" aria-live="polite"></div>
+
+  <script src="/admin/admin.js?v=20261218c"></script>
 </body>
 </html>
